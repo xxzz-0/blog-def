@@ -1,0 +1,148 @@
+version: '3.8'
+
+services:
+  # MySQL数据库
+  mysql:
+    image: mysql:8.0
+    container_name: blog_mysql
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: 123456
+      MYSQL_DATABASE: blog_db
+      MYSQL_USER: blog_user
+      MYSQL_PASSWORD: 123456
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./mysql/init.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - blog_network
+
+  # Redis缓存
+  redis:
+    image: redis:7.0
+    container_name: blog_redis
+    restart: always
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --requirepass 123456
+    networks:
+      - blog_network
+
+  # RabbitMQ消息队列
+  rabbitmq:
+    image: rabbitmq:3.11-management
+    container_name: blog_rabbitmq
+    restart: always
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: admin
+      RABBITMQ_DEFAULT_PASS: 123456
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    networks:
+      - blog_network
+
+  # Django后端
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: blog_backend
+    restart: always
+    ports:
+      - "8000:8000"
+    volumes:
+      - .:/app
+      - media_volume:/app/media
+    environment:
+      - DJANGO_SETTINGS_MODULE=blog_project.settings
+      - DB_HOST=mysql
+      - DB_PORT=3306
+      - DB_USER=blog_user
+      - DB_PASS=123456
+      - DB_NAME=blog_db
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_PASS=123456
+      - SECRET_KEY=django-insecure-#(y3&5%9#(y3&5%9#(y3&5%9#(y3&5%9#(y3&5%9
+    depends_on:
+      - mysql
+      - redis
+      - rabbitmq
+    networks:
+      - blog_network
+
+  # Celery worker
+  celery_worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: blog_celery_worker
+    restart: always
+    command: celery -A blog_project worker -l info
+    volumes:
+      - .:/app
+      - media_volume:/app/media
+    environment:
+      - DJANGO_SETTINGS_MODULE=blog_project.settings
+      - DB_HOST=mysql
+      - DB_PORT=3306
+      - DB_USER=blog_user
+      - DB_PASS=123456
+      - DB_NAME=blog_db
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_PASS=123456
+      - SECRET_KEY=django-insecure-#(y3&5%9#(y3&5%9#(y3&5%9#(y3&5%9#(y3&5%9
+    depends_on:
+      - mysql
+      - redis
+      - rabbitmq
+      - backend
+    networks:
+      - blog_network
+
+  # Celery beat
+  celery_beat:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: blog_celery_beat
+    restart: always
+    command: celery -A blog_project beat -l info
+    volumes:
+      - .:/app
+    environment:
+      - DJANGO_SETTINGS_MODULE=blog_project.settings
+      - DB_HOST=mysql
+      - DB_PORT=3306
+      - DB_USER=blog_user
+      - DB_PASS=123456
+      - DB_NAME=blog_db
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_PASS=123456
+      - SECRET_KEY=django-insecure-#(y3&5%9#(y3&5%9#(y3&5%9#(y3&5%9#(y3&5%9
+    depends_on:
+      - mysql
+      - redis
+      - rabbitmq
+      - backend
+    networks:
+      - blog_network
+
+volumes:
+  mysql_data:
+  redis_data:
+  rabbitmq_data:
+  media_volume:
+
+networks:
+  blog_network:
+    driver: bridge
