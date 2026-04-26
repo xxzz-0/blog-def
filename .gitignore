@@ -1,0 +1,70 @@
+# 虚拟环境
+.venv/
+env/
+
+# 数据库文件
+*.sqlite3
+*.db
+
+# 环境变量文件
+.env
+.env.local
+.env.*.local
+
+# 日志文件
+*.log
+logs/
+
+# IDE文件
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# 操作系统文件
+Thumbs.db
+.DS_Store
+
+# 静态文件（如果使用collectstatic）
+staticfiles/
+
+# 媒体文件
+media/
+
+# 构建文件
+build/
+dist/
+
+# 临时文件
+tmp/
+temp/
+
+# 测试文件
+.coverage
+htmlcov/
+
+# 本地设置
+local_settings.py
+
+# 打包文件
+*.egg
+*.egg-info/
+dist/
+build/
+
+# 其他
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Celery
+celerybeat-schedule
+celerybeat.pid
+
+# 其他常见文件
+*.zip
+*.rar
+*.tar.gz
+*.tar.bz2
