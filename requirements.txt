@@ -30,6 +30,7 @@ Whoosh==2.7.4
 requests==2.31.0
 PyJWT==2.9.0
 cryptography==41.0.7
+Pillow==10.3.0
 
 # 阿里云短信服务
 alibabacloud-credentials==1.0.8
