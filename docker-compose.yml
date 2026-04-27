@@ -29,7 +29,7 @@ services:
       - blog_network
 
   rabbitmq:
-    image: rabbitmq:3.11-management
+    image: rabbitmq:management
     container_name: blog_rabbitmq
     restart: always
     ports:
@@ -44,27 +44,15 @@ services:
       - blog_network
 
   backend:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: blog_backend:local
+    image: python:3.8-slim
     container_name: blog_backend
     restart: always
     ports:
       - "8000:8000"
+    working_dir: /app
     volumes:
       - .:/app
-      - media_volume:/app/media
-    environment:
-      - DJANGO_SETTINGS_MODULE=blog_project.settings
-      - DB_HOST=mysql
-      - DB_PORT=3306
-      - DB_USER=blog_user
-      - DB_PASS=123456
-      - DB_NAME=blog_db
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - REDIS_PASS=123456
+    command: bash -c "pip install -r requirements.txt && python manage.py runserver 0.0.0.0:8000"
     depends_on:
       - mysql
       - redis
@@ -72,56 +60,10 @@ services:
     networks:
       - blog_network
 
-  celery_worker:
-    image: blog_backend:local
-    container_name: blog_celery_worker
-    restart: always
-    command: celery -A blog_project worker -l info
-    volumes:
-      - .:/app
-      - media_volume:/app/media
-    environment:
-      - DJANGO_SETTINGS_MODULE=blog_project.settings
-      - DB_HOST=mysql
-      - DB_PORT=3306
-      - DB_USER=blog_user
-      - DB_PASS=123456
-      - DB_NAME=blog_db
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - REDIS_PASS=123456
-    depends_on:
-      - backend
-    networks:
-      - blog_network
-
-  celery_beat:
-    image: blog_backend:local
-    container_name: blog_celery_beat
-    restart: always
-    command: celery -A blog_project beat -l info
-    volumes:
-      - .:/app
-    environment:
-      - DJANGO_SETTINGS_MODULE=blog_project.settings
-      - DB_HOST=mysql
-      - DB_PORT=3306
-      - DB_USER=blog_user
-      - DB_PASS=123456
-      - DB_NAME=blog_db
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - REDIS_PASS=123456
-    depends_on:
-      - backend
-    networks:
-      - blog_network
-
 volumes:
   mysql_data:
   redis_data:
   rabbitmq_data:
-  media_volume:
 
 networks:
   blog_network:
