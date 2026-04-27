@@ -386,6 +386,10 @@ SILENCED_SYSTEM_CHECKS = [
     "models.W037",  # 条件索引
 ]
 
+# 信任的代理 IP 地址
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+USE_X_FORWARDED_HOST = True
+
 # QQ 邮箱 SMTP 配置（100% 可用）
 EMAIL_BACKEND = env.str('EMAIL_BACKEND', default='django.core.mail.backends.smtp.EmailBackend')
 EMAIL_HOST = env.str('EMAIL_HOST', default='smtp.qq.com')
