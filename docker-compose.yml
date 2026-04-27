@@ -56,7 +56,7 @@ services:
       - .:/app
       - media_volume:/app/media
     env_file:
-      - .env        # ✅ 只这里加就够了！！！
+      - .env
     environment:
       - DJANGO_SETTINGS_MODULE=blog_project.settings
       - DB_HOST=mysql
