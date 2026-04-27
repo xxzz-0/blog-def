@@ -12,7 +12,6 @@ drf-spectacular==0.29.0
 
 # 数据库
 PyMySQL==1.1.0
-mysqlclient==2.2.7
 
 # 缓存
 redis==5.0.1
