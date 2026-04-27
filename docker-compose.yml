@@ -28,8 +28,9 @@ services:
     networks:
       - blog_network
 
+  # 已修改：和你本地镜像完全一致
   rabbitmq:
-    image: rabbitmq:3.11-management
+    image: rabbitmq:management
     container_name: blog_rabbitmq
     restart: always
     ports:
@@ -39,11 +40,12 @@ services:
       RABBITMQ_DEFAULT_USER: admin
       RABBITMQ_DEFAULT_PASS: 123456
     volumes:
-      - rabbitmq_data:/var/lib/rabbitmq
+      - rabbitmq_data:/var/lib/librabbitmq
     networks:
       - blog_network
 
   backend:
+    # 重点：不自动构建！不自动联网！
     build:
       context: .
       dockerfile: Dockerfile
