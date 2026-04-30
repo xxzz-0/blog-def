@@ -32,6 +32,9 @@ PyJWT==2.9.0
 cryptography==41.0.7
 Pillow==10.3.0
 
+# 用户代理解析
+user-agents==2.2.0
+
 # 阿里云短信服务
 alibabacloud-credentials==1.0.8
 alibabacloud-dysmsapi20170525==2.0.24
