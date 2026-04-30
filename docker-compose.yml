@@ -24,7 +24,9 @@ services:
       - "6379:6379"
     volumes:
       - redis_data:/data
-    command: redis-server --requirepass 123456
+    environment:
+      REDIS_PASSWORD: 123456
+    command: redis-server --appendonly yes --requirepass 123456
     networks:
       - blog_network
 
@@ -82,6 +84,12 @@ services:
     volumes:
       - .:/app
       - media_volume:/app/media
+    env_file:
+      - .env
+    environment:
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_PASS=123456
     depends_on:
       - backend
     networks:
@@ -94,6 +102,12 @@ services:
     command: celery -A blog_project beat -l info
     volumes:
       - .:/app
+    env_file:
+      - .env
+    environment:
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_PASS=123456
     depends_on:
       - backend
     networks:
