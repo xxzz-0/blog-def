@@ -106,6 +106,9 @@ TIME_ZONE = 'Asia/Shanghai'
 USE_I18N = False
 USE_TZ = True
 
+# 前端地址配置
+FRONTEND_HOST = env.str('FRONTEND_HOST', default='https://192.168.142.133')
+
 STATIC_URL = '/static/'
 STATIC_ROOT = os.path.join(BASE_DIR, 'staticfiles')
 STATICFILES_STORAGE = 'django.contrib.staticfiles.storage.ManifestStaticFilesStorage'

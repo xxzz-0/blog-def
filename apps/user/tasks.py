@@ -187,18 +187,14 @@ def send_sms_code(phone, code):
     # 记录任务开始执行
     logger.info(f"任务开始执行 | 手机号: {phone} | 验证码: {code}")
     
-    # 将验证码写入文件，方便查看
+    # 将验证码写入文件，方便查看（保存到容器挂载的 /app 目录）
     try:
-        # 写入到项目根目录的 sms_code.log 文件
-        with open('/var/www/blog-backend/sms_code.log', 'a', encoding='utf-8') as f:
+        # 写入到 /app/sms_code.log，主机可以在 /opt/blog_vue/blog-def/sms_code.log 查看
+        with open('/app/sms_code.log', 'a', encoding='utf-8') as f:
             f.write(f"{phone} | {code} | {timezone.now()}\n")
+        logger.info(f"验证码已写入文件 | 手机号: {phone} | 验证码: {code}")
     except Exception as e:
-        # 如果写入失败，尝试写入到当前目录
-        try:
-            with open('sms_code.log', 'a', encoding='utf-8') as f:
-                f.write(f"{phone} | {code} | {timezone.now()}\n")
-        except Exception as e2:
-            logger.error(f"写入验证码文件失败: {str(e2)}")
+        logger.error(f"写入验证码文件失败: {str(e)}")
     
     # 直接返回成功，不做任何其他操作
     logger.info(f"任务执行完成 | 手机号: {phone} | 验证码: {code}")
@@ -221,7 +217,7 @@ def send_email_verification_task(user_id, verification_token):
             return "failed: no email"
         
         # 构建验证链接
-        verification_url = f"http://localhost:5173/profile?token={verification_token}&user_id={user_id}"
+        verification_url = f"{settings.FRONTEND_HOST}/profile?token={verification_token}&user_id={user_id}"
         
         # 发送邮件
         subject = "邮箱验证 - 博客平台"
@@ -269,7 +265,7 @@ def send_mention_notification(article_id, author_id, mentioned_user_id):
             return "failed: email not verified"
         
         # 构建文章链接
-        article_url = f"http://localhost:5173/article/{article.id}"
+        article_url = f"{settings.FRONTEND_HOST}/article/{article.id}"
         
         # 发送邮件
         subject = f"您被@{author.nickname}在文章中提及 - 博客平台"

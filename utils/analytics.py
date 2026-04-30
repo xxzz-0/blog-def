@@ -3,6 +3,32 @@ import re
 from user_agents import parse
 
 
+def get_client_ip(request):
+    """
+    获取真实客户端IP地址（支持Nginx等代理）
+    
+    Args:
+        request: Django request对象
+    
+    Returns:
+        str: 客户端IP地址
+    """
+    # 从X-Real-IP获取（Nginx常用）
+    ip = request.META.get('HTTP_X_REAL_IP')
+    if ip:
+        return ip
+    
+    # 从X-Forwarded-For获取（多级代理）
+    x_forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR')
+    if x_forwarded_for:
+        # X-Forwarded-For可能包含多个IP，第一个是真实客户端IP
+        ip = x_forwarded_for.split(',')[0].strip()
+        return ip
+    
+    # 最后使用REMOTE_ADDR（直接连接时）
+    return request.META.get('REMOTE_ADDR')
+
+
 def get_device_type(user_agent_string):
     """
     根据 User-Agent 字符串获取设备类型

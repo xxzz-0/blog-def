@@ -780,7 +780,8 @@ class LoginView(APIView):
             response.set_cookie('refresh_token', refresh_token, max_age=86400 * 7, **cookie_kwargs)
 
             # 记录登录日志（增强信息）
-            login_ip = request.META.get('REMOTE_ADDR', '未知IP')
+            from utils.analytics import get_client_ip
+            login_ip = get_client_ip(request) or '未知IP'
             user_agent = request.META.get('HTTP_USER_AGENT', '未知设备')
             logger.info(
                 f"用户登录成功 | ID: {user_id} | 手机号: {phone} | IP: {login_ip} | 设备: {user_agent[:100]}"

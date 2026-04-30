@@ -714,12 +714,12 @@ class ArticleViewSet(viewsets.ModelViewSet):
         user = request.user
         need_update = False
         
-        # 获取用户代理和IP地址
+        # 获取用户代理和真实客户端IP地址（支持Nginx代理）
         user_agent = request.META.get("HTTP_USER_AGENT", "")
-        ip = request.META.get("REMOTE_ADDR")
+        from utils.analytics import get_client_ip, get_device_type, get_region_from_ip
+        ip = get_client_ip(request)
         
         # 解析设备类型和地区
-        from utils.analytics import get_device_type, get_region_from_ip
         device_type = get_device_type(user_agent)
         region = get_region_from_ip(ip)
 
