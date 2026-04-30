@@ -4,9 +4,12 @@ import sys
 import django
 
 def main():
-    os.chdir(os.path.dirname(os.path.abspath(__file__)) or '.')
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    sys.path.insert(0, base_dir)
+    
     os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'blog_project.settings')
+    
+    import django
     django.setup()
 
     from django.contrib.auth import get_user_model
