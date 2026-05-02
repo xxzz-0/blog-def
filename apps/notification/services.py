@@ -61,7 +61,7 @@ class EmailService:
             user = User.objects.get(id=user_id)
             subject = '邮箱验证'
             frontend_host = getattr(settings, 'FRONTEND_HOST', 'https://192.168.142.133')
-            verification_url = f"{frontend_host}/verify-email?token={verification_token}&user_id={user_id}"
+            verification_url = f"{frontend_host}/profile/verify-email?token={verification_token}&user_id={user_id}"
             message = f'请点击以下链接验证您的邮箱：{verification_url}'
             from_email = EmailService.get_email_config()['default_from_email']
             recipient_list = [user.email]
