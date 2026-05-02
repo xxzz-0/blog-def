@@ -3,7 +3,7 @@ from rest_framework.response import Response
 from rest_framework.decorators import action
 from django.db import transaction
 from django.core.cache import cache
-from common.cache_config import CACHE_CONFIG
+from utils.cache_config import CACHE_CONFIG
 import logging
 import uuid
 from django.utils import timezone
