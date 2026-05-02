@@ -3,6 +3,7 @@ from rest_framework.response import Response
 from rest_framework.decorators import action
 from django.db import transaction
 from django.core.cache import cache
+from common.cache_config import CACHE_CONFIG
 import logging
 import uuid
 from django.utils import timezone
@@ -10,6 +11,8 @@ from django.utils import timezone
 from .models import Notification
 from .serializers import NotificationSerializer
 from .services import EmailService
+from apps.user.models import User
+import re
 
 logger = logging.getLogger('apps.notification')
 
@@ -103,7 +106,7 @@ class NotificationViewSet(viewsets.ModelViewSet):
                 "data": None
             }, status=status.HTTP_400_BAD_REQUEST)
         
-        import re
+
         if not re.match(r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$', email):
             return Response({
                 "code": 400,
@@ -138,7 +141,7 @@ class NotificationViewSet(viewsets.ModelViewSet):
     
     @action(['GET'], detail=False, permission_classes=[permissions.IsAuthenticated])
     def verify_email(self, request):
-        """验证邮箱"""
+        """验证邮箱（登录用户）"""
         user = request.user
         token = request.query_params.get('token', '')
         
@@ -179,12 +182,86 @@ class NotificationViewSet(viewsets.ModelViewSet):
         user.email_verification_sent_at = None
         user.save(update_fields=["email_verified", "email_verification_token", "email_verification_sent_at"])
         
+        # 清除用户信息缓存
+        cache_key = f"{CACHE_CONFIG['USER_CACHE_PREFIX']}detail:{user.id}"
+        cache.delete(cache_key)
+        
         logger.info(f"用户{user.id}邮箱验证成功")
         return Response({
             "code": 200,
             "msg": "邮箱验证成功",
             "data": None
         })
+    
+    @action(['GET'], detail=False, permission_classes=[permissions.AllowAny])
+    def public_verify_email(self, request):
+        """公开邮箱验证接口（无需登录）"""
+        token = request.query_params.get('token', '')
+        user_id = request.query_params.get('user_id', '')
+        
+        if not token or not user_id:
+            return Response({
+                "code": 400,
+                "msg": "验证令牌和用户ID不能为空",
+                "data": None
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
+        try:
+            user = User.objects.get(id=user_id)
+            
+            # 验证令牌是否正确
+            if user.email_verification_token != token:
+                return Response({
+                    "code": 400,
+                    "msg": "验证令牌无效",
+                    "data": None
+                }, status=status.HTTP_400_BAD_REQUEST)
+            
+            # 验证令牌是否过期（24小时）
+            if user.email_verification_sent_at:
+                time_diff = timezone.now() - user.email_verification_sent_at
+                if time_diff.total_seconds() > 24 * 3600:
+                    return Response({
+                        "code": 400,
+                        "msg": "验证令牌已过期",
+                        "data": None
+                    }, status=status.HTTP_400_BAD_REQUEST)
+            else:
+                return Response({
+                    "code": 400,
+                    "msg": "验证令牌无效",
+                    "data": None
+                }, status=status.HTTP_400_BAD_REQUEST)
+            
+            # 标记邮箱为已验证
+            user.email_verified = True
+            user.email_verification_token = None
+            user.email_verification_sent_at = None
+            user.save(update_fields=["email_verified", "email_verification_token", "email_verification_sent_at"])
+            
+            # 清除用户信息缓存
+            cache_key = f"{CACHE_CONFIG['USER_CACHE_PREFIX']}detail:{user.id}"
+            cache.delete(cache_key)
+            
+            logger.info(f"用户{user.id}邮箱验证成功（公开接口）")
+            return Response({
+                "code": 200,
+                "msg": "邮箱验证成功",
+                "data": None
+            })
+        except User.DoesNotExist:
+            return Response({
+                "code": 400,
+                "msg": "用户不存在",
+                "data": None
+            }, status=status.HTTP_400_BAD_REQUEST)
+        except Exception as e:
+            logger.error(f"公开邮箱验证失败：{str(e)}")
+            return Response({
+                "code": 500,
+                "msg": "验证失败，请稍后重试",
+                "data": None
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
     
     @action(['GET'], detail=False, permission_classes=[permissions.AllowAny])
     def is_email_verification_required(self, request):

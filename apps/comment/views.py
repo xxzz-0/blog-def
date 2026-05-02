@@ -23,7 +23,10 @@ from .task import (
     send_comment_reply_notification,
     preheat_article_comment_cache
 )
-from apps.notification.task import send_comment_notification, send_reply_notification, send_like_notification
+from apps.notification.task import send_comment_notification, send_reply_notification, send_like_notification, send_audit_notification
+from apps.system.models import Setting
+from apps.common.utils import check_sensitive_words
+from django.contrib.contenttypes.models import ContentType
 from .throttling import CommentLikeThrottle, CommentCreateThrottle
 from .exceptions import CommentLevelExceeded, ParentCommentInvalid, ArticleCommentClosed, DuplicateComment
 from common.permissions import CommentPermission
@@ -208,7 +211,7 @@ class CommentViewSet(viewsets.ModelViewSet):
     def get_setting(self, key, default=None):
         """获取系统设置"""
         try:
-            from apps.system.models import Setting
+
             setting = Setting.objects.get(key=key)
             return setting.value
         except Exception:
@@ -249,7 +252,7 @@ class CommentViewSet(viewsets.ModelViewSet):
         with transaction.atomic():
             comment = serializer.save(user=user)
             # 自动审核：检测是否包含违规词
-            from apps.common.utils import check_sensitive_words
+
             has_sensitive, _ = check_sensitive_words(comment.content)
             # 管理员创建的评论默认通过审核，非管理员创建的评论如果包含违规词则需要审核
             if user.is_staff or not has_sensitive:
@@ -456,8 +459,7 @@ class CommentViewSet(viewsets.ModelViewSet):
         comment.save(update_fields=["is_audit", "is_show", "updated_at"])
         
         # 发送审核通知
-        from apps.notification.task import send_audit_notification
-        from django.contrib.contenttypes.models import ContentType
+
         status_str = 'approved' if is_audit else 'rejected'
         send_audit_notification.delay(comment.id, comment.user.id, status_str, reason)
         

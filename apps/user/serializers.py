@@ -4,6 +4,9 @@ from common.serializers import BaseModelSerializer
 from .models import User
 from django.db import IntegrityError
 from rest_framework_simplejwt.tokens import RefreshToken  # 新增：手动生成Token
+from django.core.cache import cache
+from utils.cache_config import CACHE_CONFIG
+import re
 
 # 数据脱敏工具函数
 def mask_phone(phone):
@@ -201,8 +204,7 @@ class CustomTokenObtainPairSerializer(serializers.Serializer):
             raise serializers.ValidationError({"detail": "密码错误，请重新输入"})
 
         # 5. 校验验证码
-        from django.core.cache import cache
-        from utils.cache_config import CACHE_CONFIG
+
         cache_key = f"{CACHE_CONFIG['USER_CACHE_PREFIX']}login_code:{phone}"
         cached_code = cache.get(cache_key)
         if not cached_code:
@@ -293,7 +295,7 @@ class UserResetPasswordSerializer(serializers.Serializer):
             raise serializers.ValidationError({"confirm_password": "两次输入的密码不一致"})
 
         # 3. 验证密码复杂度
-        import re
+
         if not re.match(r'^(?=.*[a-zA-Z])(?=.*\d).+$', new_password):
             raise serializers.ValidationError({"new_password": "密码必须包含字母和数字"})
 
@@ -304,8 +306,7 @@ class UserResetPasswordSerializer(serializers.Serializer):
             raise serializers.ValidationError({"phone": "该手机号未注册"})
 
         # 5. 验证验证码
-        from django.core.cache import cache
-        from utils.cache_config import CACHE_CONFIG
+
         cache_key = f"{CACHE_CONFIG['USER_CACHE_PREFIX']}reset_code:{phone}"
         cached_code = cache.get(cache_key)
         if not cached_code:

@@ -17,8 +17,16 @@ import os
 import uuid
 from datetime import datetime
 from typing import Dict, Any
+import re
+import urllib.parse
 
 from .models import Article, Category, ArticleLike, ArticleCollection, ArticleViewRecord
+from apps.common.utils import check_sensitive_words
+from apps.user.models import User
+from apps.user.tasks import send_mention_notification
+from utils.analytics import get_client_ip, get_device_type, get_region_from_ip
+from apps.file.models import Image
+from apps.file.serializers import ImageSerializer
 from .serializers import (
     CategorySerializer, ArticleListSerializer, ArticleDetailSerializer, ArticleCreateUpdateSerializer
 )
@@ -333,7 +341,7 @@ class ArticleViewSet(viewsets.ModelViewSet):
             with transaction.atomic():
                 article = serializer.save(user=user)
                 # 自动审核：检测是否包含违规词
-                from apps.common.utils import check_sensitive_words
+
                 has_sensitive, _ = check_sensitive_words(article.title + " " + article.content)
                 # 管理员发布的文章默认通过审核，非管理员发布的文章如果包含违规词则需要审核
                 if user.is_staff or not has_sensitive:
@@ -346,7 +354,7 @@ class ArticleViewSet(viewsets.ModelViewSet):
                 mentioned_users = serializer.validated_data.get('mentioned_users', [])
                 
                 # 从文章内容中提取@nickname
-                import re
+
                 content = article.content
                 # 匹配@用户昵称，格式为@nickname
                 mentions = re.findall(r'@([\w\u4e00-\u9fa5]+)', content)
@@ -355,19 +363,19 @@ class ArticleViewSet(viewsets.ModelViewSet):
                 unique_mentions = set(mentions)
                 
                 # 查找对应的用户
-                from apps.user.models import User
+
                 for nickname in unique_mentions:
                     try:
                         mentioned_user = User.objects.filter(nickname=nickname, is_active=True, is_staff=False).first()
                         if mentioned_user and mentioned_user.id != user.id:  # 不通知自己
-                            from apps.user.tasks import send_mention_notification
+
                             send_mention_notification.delay(article.id, user.id, mentioned_user.id)
                     except Exception as e:
                         logger.error(f"处理@提及通知失败 | 错误: {str(e)}", exc_info=True)
                 
                 # 处理传统的mentioned_users数组
                 if mentioned_users:
-                    from apps.user.tasks import send_mention_notification
+
                     for mentioned_user_id in mentioned_users:
                         if mentioned_user_id != user.id:  # 不通知自己
                             send_mention_notification.delay(article.id, user.id, mentioned_user_id)
@@ -522,7 +530,7 @@ class ArticleViewSet(viewsets.ModelViewSet):
             with transaction.atomic():
                 article = serializer.save(user=user)
                 # 自动审核：检测是否包含违规词
-                from apps.common.utils import check_sensitive_words
+
                 has_sensitive, _ = check_sensitive_words(article.title + " " + article.content)
                 # 管理员发布的文章默认通过审核，非管理员发布的文章如果包含违规词则需要审核
                 if user.is_staff or not has_sensitive:
@@ -535,7 +543,7 @@ class ArticleViewSet(viewsets.ModelViewSet):
                 mentioned_users = serializer.validated_data.get('mentioned_users', [])
                 
                 # 从文章内容中提取@nickname
-                import re
+
                 content = article.content
                 # 匹配@用户昵称，格式为@nickname
                 mentions = re.findall(r'@([\w\u4e00-\u9fa5]+)', content)
@@ -544,19 +552,19 @@ class ArticleViewSet(viewsets.ModelViewSet):
                 unique_mentions = set(mentions)
                 
                 # 查找对应的用户
-                from apps.user.models import User
+
                 for nickname in unique_mentions:
                     try:
                         mentioned_user = User.objects.filter(nickname=nickname, is_active=True, is_staff=False).first()
                         if mentioned_user and mentioned_user.id != user.id:  # 不通知自己
-                            from apps.user.tasks import send_mention_notification
+
                             send_mention_notification.delay(article.id, user.id, mentioned_user.id)
                     except Exception as e:
                         logger.error(f"处理@提及通知失败 | 错误: {str(e)}", exc_info=True)
                 
                 # 处理传统的mentioned_users数组
                 if mentioned_users:
-                    from apps.user.tasks import send_mention_notification
+
                     for mentioned_user_id in mentioned_users:
                         if mentioned_user_id != user.id:  # 不通知自己
                             send_mention_notification.delay(article.id, user.id, mentioned_user_id)
@@ -716,7 +724,7 @@ class ArticleViewSet(viewsets.ModelViewSet):
         
         # 获取用户代理和真实客户端IP地址（支持Nginx代理）
         user_agent = request.META.get("HTTP_USER_AGENT", "")
-        from utils.analytics import get_client_ip, get_device_type, get_region_from_ip
+
         ip = get_client_ip(request)
         
         # 解析设备类型和地区
@@ -1394,8 +1402,7 @@ class ArticleViewSet(viewsets.ModelViewSet):
         # 保存文件
         try:
             # 创建Image模型记录
-            from apps.file.models import Image
-            from apps.file.serializers import ImageSerializer
+
             
             # 构建序列化器数据
             serializer_data = {
@@ -1459,8 +1466,7 @@ class ArticleViewSet(viewsets.ModelViewSet):
         # 保存文件
         try:
             # 创建Image模型记录
-            from apps.file.models import Image
-            from apps.file.serializers import ImageSerializer
+
             
             # 构建序列化器数据
             serializer_data = {
@@ -1514,7 +1520,7 @@ class ArticleViewSet(viewsets.ModelViewSet):
                 # 从URL中提取文件路径
                 if image_url.startswith('http'):
                     # 处理完整URL
-                    import urllib.parse
+
                     parsed_url = urllib.parse.urlparse(image_url)
                     file_path = parsed_url.path.lstrip('/')
                 else:
@@ -1538,9 +1544,7 @@ class ArticleViewSet(viewsets.ModelViewSet):
                 
                 # 删除对应的 Image 模型记录
                 try:
-                    from apps.file.models import Image
                     # 从文件路径中提取图片名称
-                    import os
                     image_name = os.path.basename(file_path)
                     # 查找并删除对应的 Image 记录
                     image = Image.objects.filter(image__icontains=image_name).first()

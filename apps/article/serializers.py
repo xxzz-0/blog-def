@@ -2,6 +2,9 @@ from rest_framework import serializers
 from common.serializers import BaseModelSerializer
 from .models import Article, Category
 from .models import ArticleCollection, ArticleLike
+from django.utils import timezone
+from apps.user.tasks import send_mention_notification
+import re
 
 class CategorySerializer(BaseModelSerializer):
     """分类序列化器"""
@@ -34,7 +37,7 @@ class ArticleListSerializer(BaseModelSerializer):
         if hasattr(obj, 'content') and obj.content and len(obj.content.strip()) > 0:
             content = obj.content.strip()
             # 去除HTML标签
-            import re
+
             content = re.sub(r'<[^>]+>', '', content)
             # 截取前100字（可根据需求调整长度，如80/120）
             if len(content) > 100:
@@ -100,7 +103,7 @@ class ArticleDetailSerializer(BaseModelSerializer):
         data = super().to_representation(instance)
         # 处理content中的图片路径
         if data.get('content'):
-            import re
+
             # 获取当前请求的协议和主机
             request = self.context.get('request')
             if request:
@@ -163,7 +166,7 @@ class ArticleCreateUpdateSerializer(BaseModelSerializer):
     
     def validate_scheduled_publish_time(self, value):
         """定时发布时间校验"""
-        from django.utils import timezone
+
         # 如果is_scheduled为True，则scheduled_publish_time必填且必须大于当前时间
         is_scheduled = self.initial_data.get('is_scheduled', False)
         # 处理字符串格式的布尔值
@@ -187,7 +190,7 @@ class ArticleCreateUpdateSerializer(BaseModelSerializer):
         
         # 发送@提及通知（仅当状态为已发布时）
         if mentioned_users and article.status == 'published':
-            from apps.user.tasks import send_mention_notification
+
             for user_id in mentioned_users:
                 if user_id != article.user.id:  # 不通知自己
                     send_mention_notification.delay(article.id, article.user.id, user_id)
@@ -205,7 +208,7 @@ class ArticleCreateUpdateSerializer(BaseModelSerializer):
         
         # 发送@提及通知（仅当状态为已发布时）
         if mentioned_users and article.status == 'published':
-            from apps.user.tasks import send_mention_notification
+
             for user_id in mentioned_users:
                 if user_id != article.user.id:  # 不通知自己
                     send_mention_notification.delay(article.id, article.user.id, user_id)

@@ -2,9 +2,10 @@ from rest_framework import viewsets, permissions, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from django.core.cache import cache
-from django.db.models import Sum
-from apps.article.models import Article
-from apps.user.models import User
+from django.db.models import Sum, Count
+from django.utils import timezone
+from apps.article.models import Article, ArticleViewRecord
+from apps.user.models import User, UserLoginRecord
 from apps.comment.models import Comment
 import logging
 from utils.cache_config import CACHE_CONFIG
@@ -31,11 +32,11 @@ class DashboardViewSet(viewsets.ViewSet):
         # 总用户数
         total_users = User.objects.filter(is_deleted=False).count()
         # 新增用户数（近7天）
-        from django.utils import timezone
+
         seven_days_ago = timezone.now() - timezone.timedelta(days=7)
         new_users = User.objects.filter(is_deleted=False, created_at__gte=seven_days_ago).count()
         # 活跃用户数（近30天有登录记录的用户）
-        from apps.user.models import UserLoginRecord
+
         thirty_days_ago = timezone.now() - timezone.timedelta(days=30)
         active_users = UserLoginRecord.objects.filter(
             login_time__gte=thirty_days_ago,
@@ -97,8 +98,8 @@ class DashboardViewSet(viewsets.ViewSet):
                 "data": cached_data
             })
         
-        from django.utils import timezone
-        from apps.article.models import ArticleViewRecord
+
+
         
         # 根据时间周期计算开始时间
         if period == 'day':
@@ -204,8 +205,8 @@ class DashboardViewSet(viewsets.ViewSet):
                 "data": cached_data
             })
         
-        from apps.article.models import ArticleViewRecord
-        from django.db.models import Count
+
+
         
         # 统计设备类型分布（只统计已发布文章的访问）
         device_stats = ArticleViewRecord.objects.filter(
@@ -253,8 +254,8 @@ class DashboardViewSet(viewsets.ViewSet):
                 "data": cached_data
             })
         
-        from apps.article.models import ArticleViewRecord
-        from django.db.models import Count
+
+
         
         # 统计地区分布（只统计已发布文章的访问）
         region_stats = ArticleViewRecord.objects.filter(
@@ -312,8 +313,8 @@ class DashboardViewSet(viewsets.ViewSet):
                 "data": cached_data
             })
         
-        from apps.article.models import ArticleViewRecord
-        from django.db.models import Count
+
+
         
         # 统计IP访问量，取前10个（只统计已发布文章的访问）
         ip_stats = ArticleViewRecord.objects.filter(

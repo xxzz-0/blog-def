@@ -35,8 +35,11 @@ from common.throttling import (
     RelaxedRateThrottle
 )
 from common.permissions import UserPermission
-from .tasks import send_sms_code
+from .tasks import send_sms_code, send_email_verification_task
 from utils.cache_config import CACHE_CONFIG
+from apps.file.models import Image
+from apps.system.models import Setting
+import secrets
 
 # 配置日志
 logger = logging.getLogger('apps.user')
@@ -289,7 +292,7 @@ class UserViewSet(viewsets.ModelViewSet):
         if instance.is_deleted:
             if instance.avatar and not instance.avatar.startswith('http'):
                 # 从Image模型中删除头像图片记录
-                from apps.file.models import Image
+
                 avatar_path = instance.avatar.replace('/media/', '')
                 Image.objects.filter(image=avatar_path).delete()
         
@@ -306,7 +309,7 @@ class UserViewSet(viewsets.ModelViewSet):
     def get_setting(self, key, default=None):
         """获取系统设置"""
         try:
-            from apps.system.models import Setting
+
             setting = Setting.objects.get(key=key)
             return setting.value
         except Exception:
@@ -350,8 +353,7 @@ class UserViewSet(viewsets.ModelViewSet):
             user.is_active = False
             user.save()
             # 发送邮箱验证邮件
-            from .tasks import send_email_verification_task
-            import secrets
+
             verification_token = secrets.token_urlsafe(32)
             # 保存验证令牌到用户表
             user.email_verification_token = verification_token
@@ -629,7 +631,7 @@ class UserViewSet(viewsets.ModelViewSet):
             file_url = f"/media/{file_path}"
             
             # 创建Image模型记录
-            from apps.file.models import Image
+
             image = Image.objects.create(
                 image=file_path,
                 name=file.name,
