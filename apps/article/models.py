@@ -35,7 +35,7 @@ class Article(models.Model):
     title = models.CharField(max_length=200, verbose_name="文章标题")
     content = models.TextField(verbose_name="文章内容")
     # 🔥 核心修改：封面图改为URL字段
-    cover = models.URLField(
+    cover = models.CharField(
         max_length=500,
         null=True,
         blank=True,
