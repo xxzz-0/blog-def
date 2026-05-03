@@ -98,25 +98,10 @@ class ArticleDetailSerializer(BaseModelSerializer):
 
     def to_representation(self, instance):
         """
-        重写序列化方法，处理content中的图片路径
+        重写序列化方法，直接返回原始content，不做URL替换
         """
         data = super().to_representation(instance)
-        # 处理content中的图片路径
-        if data.get('content'):
-
-            # 获取当前请求的协议和主机
-            request = self.context.get('request')
-            if request:
-                # 构建完整的基础URL
-                base_url = f"{request.scheme}://{request.get_host()}"
-                # 处理相对路径的情况 - 匹配 src="/media/..." 或 src='/media/...'
-                pattern = r'src=["\'](\/media\/[^"\'\s]+)["\']'
-                replacement = f'src="{base_url}\1"'
-                data['content'] = re.sub(pattern, replacement, data['content'])
-                # 处理已经是绝对路径但可能缺少协议的情况
-                pattern2 = r'src="(localhost:\d+\/media\/[^"\s]+)"'
-                replacement2 = f'src="{request.scheme}://\1"'
-                data['content'] = re.sub(pattern2, replacement2, data['content'])
+        # 不再处理content中的图片路径，让前端自行处理
         return data
 
 
