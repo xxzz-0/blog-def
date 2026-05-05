@@ -260,6 +260,19 @@ class ArticleViewSet(viewsets.ModelViewSet):
             if self.action in ['retrieve', 'update', 'partial_update', 'destroy']:
                 return queryset
             
+            # 检查是否有title参数（只搜索标题）
+            title_param = self.request.query_params.get('title')
+            if title_param:
+                queryset = queryset.filter(title__icontains=title_param)
+            
+            # 检查是否有author参数（搜索作者用户名或昵称）
+            author_param = self.request.query_params.get('author')
+            if author_param:
+                queryset = queryset.filter(
+                    Q(user__username__icontains=author_param) | 
+                    Q(user__nickname__icontains=author_param)
+                )
+            
             # 检查是否有is_audit参数
             is_audit_param = self.request.query_params.get('is_audit')
             if is_audit_param is not None:
