@@ -1200,7 +1200,7 @@ class ArticleViewSet(viewsets.ModelViewSet):
         for result in sqs:
             if result.object:
                 article_ids.append(result.object.id)
-        articles = Article.objects.filter(id__in=article_ids, is_show=True, is_delete=False).select_related("user", "category").order_by("-created_at")
+        articles = Article.objects.filter(id__in=article_ids, is_show=True, is_delete=False, is_private=False).select_related("user", "category").order_by("-created_at")
         
         page = self.paginate_queryset(articles)
         if page:
