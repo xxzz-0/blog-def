@@ -205,6 +205,12 @@ CELERY_BEAT_SCHEDULE = {
         'schedule': timedelta(hours=1),
         'args': (),
     },
+    # 每五分钟检查定时发布文章
+    'publish-scheduled-articles': {
+        'task': 'apps.article.task.publish_scheduled_articles',
+        'schedule': timedelta(minutes=5),
+        'args': (),
+    },
 }
 
 # 队列优先级配置

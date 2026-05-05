@@ -348,7 +348,11 @@ class ArticleViewSet(viewsets.ModelViewSet):
                     article.is_audit = True
                 else:
                     article.is_audit = False
-                article.save(update_fields=["is_audit"])
+                # 如果设置了定时发布，暂时不显示文章
+                if article.is_scheduled and article.scheduled_publish_time:
+                    article.is_show = False
+                
+                article.save(update_fields=["is_audit", "is_show"])
                 
                 # 处理@提及通知
                 mentioned_users = serializer.validated_data.get('mentioned_users', [])
@@ -537,7 +541,11 @@ class ArticleViewSet(viewsets.ModelViewSet):
                     article.is_audit = True
                 else:
                     article.is_audit = False
-                article.save(update_fields=["is_audit"])
+                # 如果设置了定时发布，暂时不显示文章
+                if article.is_scheduled and article.scheduled_publish_time:
+                    article.is_show = False
+                
+                article.save(update_fields=["is_audit", "is_show"])
                 
                 # 处理@提及通知
                 mentioned_users = serializer.validated_data.get('mentioned_users', [])
