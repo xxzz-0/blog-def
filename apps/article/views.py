@@ -292,16 +292,14 @@ class ArticleViewSet(viewsets.ModelViewSet):
                 # 管理员可以看到所有状态的文章，但默认只看已发布的
                 queryset = queryset.filter(status='published')
             
-            # 处理私密文章：只有作者和管理员可以查看
+            # 处理私密文章：默认只展示公开文章，管理后台可通过 include_private=true 查看私密文章
             user = self.request.user
-            if user.is_authenticated:
-                if not user.is_staff:
-                    # 非管理员：只能看到自己的私密文章或公开文章
-                    queryset = queryset.filter(
-                        Q(is_private=False) | Q(user=user)
-                    )
+            include_private = self.request.query_params.get('include_private', '').lower() == 'true'
+            if user.is_staff and include_private:
+                # 管理员在管理后台明确请求包含私密文章时不额外过滤
+                pass
             else:
-                # 未登录用户：只能看到公开文章
+                # 公开页面：所有用户只能看到公开文章
                 queryset = queryset.filter(is_private=False)
             
             return queryset
@@ -1241,9 +1239,7 @@ class ArticleViewSet(viewsets.ModelViewSet):
                 "data": cached_data
             })
         
-        # 🔴 核心修复：严格过滤权限，区分用户
         user = request.user
-        # 基础过滤：未删除、已审核、已发布
         queryset = Article.objects.filter(
             is_delete=False,
             is_audit=True,
@@ -1251,19 +1247,10 @@ class ArticleViewSet(viewsets.ModelViewSet):
             status='published'
         )
 
-        # 非管理员/非作者：只能看公开文章
-        if not user.is_authenticated or not user.is_staff:
-            queryset = queryset.filter(
-                is_private=False
-            )
-        # 管理员：可以看所有已发布文章（包括私密）
-        elif user.is_staff:
-            pass
-        # 普通登录用户（作者）：只能看自己的私密文章 + 公开文章
-        else:
-            queryset = queryset.filter(
-                Q(is_private=False) | Q(user=user)
-            )
+        # 私密文章默认不展示，管理后台可通过 include_private=true 查看
+        include_private = request.query_params.get('include_private', '').lower() == 'true'
+        if not (user.is_staff and include_private):
+            queryset = queryset.filter(is_private=False)
 
         # 按创建时间倒序
         articles = queryset.order_by("-created_at")
@@ -1351,9 +1338,7 @@ class ArticleViewSet(viewsets.ModelViewSet):
                 "data": cached_data
             })
         
-        # 🔴 核心修复：严格过滤权限，区分用户
         user = request.user
-        # 基础过滤：未删除、已审核、已发布、指定年月
         queryset = Article.objects.filter(
             is_delete=False,
             is_audit=True,
@@ -1363,19 +1348,10 @@ class ArticleViewSet(viewsets.ModelViewSet):
             created_at__month=month
         )
 
-        # 非管理员/非作者：只能看公开文章
-        if not user.is_authenticated or not user.is_staff:
-            queryset = queryset.filter(
-                is_private=False
-            )
-        # 管理员：可以看所有已发布文章（包括私密）
-        elif user.is_staff:
-            pass
-        # 普通登录用户（作者）：只能看自己的私密文章 + 公开文章
-        else:
-            queryset = queryset.filter(
-                Q(is_show=True, is_private=False) | Q(user=user)
-            )
+        # 私密文章默认不展示，管理后台可通过 include_private=true 查看
+        include_private = request.query_params.get('include_private', '').lower() == 'true'
+        if not (user.is_staff and include_private):
+            queryset = queryset.filter(is_private=False)
 
         # 按创建时间倒序
         articles = queryset.order_by("-created_at").select_related("user", "category")
