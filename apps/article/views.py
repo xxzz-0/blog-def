@@ -1200,7 +1200,14 @@ class ArticleViewSet(viewsets.ModelViewSet):
         for result in sqs:
             if result.object:
                 article_ids.append(result.object.id)
-        articles = Article.objects.filter(id__in=article_ids, is_show=True, is_delete=False, is_private=False).select_related("user", "category").order_by("-created_at")
+        
+        # 基础过滤
+        articles = Article.objects.filter(id__in=article_ids, is_show=True, is_delete=False).select_related("user", "category").order_by("-created_at")
+        
+        # 普通用户：不能看到私密文章；管理员可以看到所有文章
+        user = request.user
+        if not user.is_authenticated or (user.is_authenticated and not user.is_staff):
+            articles = articles.filter(is_private=False)
         
         page = self.paginate_queryset(articles)
         if page:
