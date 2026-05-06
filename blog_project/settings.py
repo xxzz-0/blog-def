@@ -314,8 +314,8 @@ REFRESH_TOKEN_EXPIRY = env.int('JWT_REFRESH_DAYS', default=7) * 24 * 60 * 60
 AUTH_USER_MODEL = 'user.User'
 
 # ======================== 跨域 ========================
-CORS_ALLOW_ALL_ORIGINS = env.bool('CORS_ALLOW_ALL_ORIGINS', default=True)  # 开发环境临时允许所有源
-CORS_ALLOW_CREDENTIALS = env.bool('CORS_ALLOW_CREDENTIALS', default=True)  # 允许携带Cookie
+CORS_ALLOW_ALL_ORIGINS = env.bool('CORS_ALLOW_ALL_ORIGINS', default=False)
+CORS_ALLOW_CREDENTIALS = env.bool('CORS_ALLOW_CREDENTIALS', default=True)
 CORS_ALLOWED_ORIGINS = env.list('CORS_ALLOWED_ORIGINS', default=[])
 
 # ======================== 日志 ========================

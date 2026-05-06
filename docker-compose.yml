@@ -16,7 +16,11 @@ services:
     networks:
       - blog_network
     healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u blog_user -p123456 --silent"]
+      test:
+        [
+          "CMD-SHELL",
+          "mysqladmin ping -h localhost -u blog_user -p123456 --silent",
+        ]
       interval: 5s
       timeout: 10s
       retries: 10
@@ -87,6 +91,7 @@ services:
       - REDIS_HOST=redis
       - REDIS_PORT=6379
       - REDIS_PASS=123456
+    command: gunicorn --bind 0.0.0.0:8000 blog_project.wsgi:application --workers 3 --threads 4 --timeout 120
     depends_on:
       mysql:
         condition: service_healthy

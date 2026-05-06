@@ -112,39 +112,6 @@ class Article(models.Model):
         """验证密码"""
         return check_password(raw_password, self.password)
 
-    # def increase_view_count(self):
-    #     """原子操作增加浏览量"""
-    #     self.view_count = F("view_count") + 1
-    #     self.save(update_fields=["view_count"])
-    #     self.refresh_from_db()
-    #
-    # def increase_like_count(self):
-    #     """原子操作增加点赞数"""
-    #     self.like_count = F("like_count") + 1
-    #     self.save(update_fields=["like_count"])
-    #     self.refresh_from_db()
-    #
-    # def decrease_like_count(self):
-    #     """原子操作减少点赞数"""
-    #     if self.like_count > 0:
-    #         self.like_count = F("like_count") - 1
-    #         self.save(update_fields=["like_count"])
-    #         self.refresh_from_db()
-    #
-    # # ========== 新增：收藏数相关原子方法 ==========
-    # def increase_collect_count(self):
-    #     """原子增加收藏数（避免并发问题）"""
-    #     self.collect_count = F('collect_count') + 1
-    #     self.save(update_fields=['collect_count'])
-    #     self.refresh_from_db(fields=['collect_count'])
-    #
-    # def decrease_collect_count(self):
-    #     """原子减少收藏数（防止负数）"""
-    #     if self.collect_count > 0:
-    #         self.collect_count = F('collect_count') - 1
-    #         self.save(update_fields=['collect_count'])
-    #         self.refresh_from_db(fields=['collect_count'])
-
 
 class ArticleLike(models.Model):
     """文章点赞记录"""
