@@ -1050,7 +1050,7 @@ class ArticleViewSet(viewsets.ModelViewSet):
                 preheat_hot_articles.delay()
             except Exception:
                 cache.delete(lock_key)
-        qs = Article.objects.filter(is_show=True, is_delete=False) \
+        qs = Article.objects.filter(is_show=True, is_delete=False, is_private=False) \
                  .select_related("user", "category") \
                  .order_by("-view_count", "-like_count", "-collect_count")[:10]
         hot_articles = self.get_serializer(qs, many=True).data
