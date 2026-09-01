@@ -48,17 +48,18 @@ def main():
     # 2. 创建10个分类
     print("\n[2/3] 创建10个文章分类...")
     categories_data = [
-        {"name": "Python", "sort": 1},
-        {"name": "Django", "sort": 2},
-        {"name": "JavaScript", "sort": 3},
-        {"name": "Vue.js", "sort": 4},
-        {"name": "React", "sort": 5},
-        {"name": "Linux", "sort": 6},
-        {"name": "Docker", "sort": 7},
-        {"name": "数据库", "sort": 8},
-        {"name": "运维", "sort": 9},
-        {"name": "其他", "sort": 10},
-    ]
+        {"name": "前端基础", "sort": 1},
+        {"name": "前端框架", "sort": 2},
+        {"name": "后端开发", "sort": 3},
+        {"name": "数据库技术", "sort": 4},
+        {"name": "Linux系统", "sort": 5},
+        {"name": "容器技术", "sort": 6},
+        {"name": "DevOps运维", "sort": 7},
+        {"name": "系统架构", "sort": 8},
+        {"name": "安全与规范", "sort": 9},
+        {"name": "计算机通识", "sort": 10},
+]
+
 
     created_categories = []
     for cat_data in categories_data:
