@@ -1,10 +1,10 @@
 """
 apps/rag/services.py
 
-RAG 问答编排服务（Django 只做流程编排，不加载任何大模型）：
+RAG 问答编排服务（Django 只做流程编排，不加载任何大模型、不依赖任何 ML 库）：
 
     用户问题 → HTTP 调宿主机 Embedding 服务（BGE-M3）拿到向量
-             → HTTP 调宿主机 Qdrant 混合检索（dense+sparse，RRF 融合）
+             → HTTP 调宿主机 Qdrant REST API 混合检索（dense+sparse，RRF 融合）
              → 拼接 prompt
              → HTTP 调宿主机 Ollama 生成答案
              → 整理结果返回前端
@@ -12,6 +12,8 @@ RAG 问答编排服务（Django 只做流程编排，不加载任何大模型）
 设计要点：
 - 全部 GPU 运算在 Windows 宿主机，Django 容器内不加载任何模型、不跑向量计算
 - 三个宿主机服务均通过局域网 HTTP 调用：Embedding(8000) / Qdrant(6333) / Ollama(11434)
+- Qdrant 使用 REST API（/collections/{name}/points/query），不依赖 qdrant-client 库
+  （避免容器缺包导致整个 Django 崩溃）
 - 混合检索与 exp_load.py 入库时的 dense / sparse 向量结构严格对齐
 """
 import os
@@ -20,12 +22,6 @@ import logging
 from typing import List, Dict, Optional, Any
 
 import requests
-from qdrant_client.models import (
-    Prefetch, FusionQuery, Fusion, SparseVector,
-    Filter, FieldCondition, MatchValue,
-)
-
-from utils.qdrant_client_helper import get_qdrant_client
 
 logger = logging.getLogger('apps.rag')
 
@@ -34,6 +30,12 @@ RAG_COLLECTION_NAME = os.getenv('RAG_COLLECTION_NAME', 'exp_hybrid')
 RAG_TOP_K = int(os.getenv('RAG_TOP_K', '5'))
 RAG_DENSE_LIMIT = int(os.getenv('RAG_DENSE_LIMIT', '20'))
 RAG_SPARSE_LIMIT = int(os.getenv('RAG_SPARSE_LIMIT', '20'))
+
+# 宿主机 Qdrant REST API
+QDRANT_HOST = os.getenv('QDRANT_HOST', '127.0.0.1')
+QDRANT_PORT = int(os.getenv('QDRANT_PORT', '6333'))
+QDRANT_URL = f"http://{QDRANT_HOST}:{QDRANT_PORT}"
+QDRANT_TIMEOUT = int(os.getenv('QDRANT_TIMEOUT', '30'))
 
 # 宿主机 BGE-M3 Embedding HTTP 服务
 EMBEDDING_HOST = os.getenv('EMBEDDING_HOST', 'http://127.0.0.1:8000').rstrip('/')
@@ -73,10 +75,11 @@ def embed_query(query: str) -> Dict[str, Any]:
     if data.get("code") != 200 or not data.get("data"):
         raise RuntimeError(f"Embedding 服务返回异常: {data.get('msg')}")
     item = data["data"][0]
-    sparse_vec = SparseVector(
-        indices=[int(x) for x in item.get("sparse_indices", [])],
-        values=[float(x) for x in item.get("sparse_values", [])],
-    )
+    # 构造 Qdrant REST API 需要的向量结构
+    sparse_vec = {
+        "indices": [int(x) for x in item.get("sparse_indices", [])],
+        "values": [float(x) for x in item.get("sparse_values", [])],
+    }
     return {"dense": item["dense"], "sparse": sparse_vec}
 
 
@@ -85,7 +88,7 @@ def hybrid_search(
     top_k: Optional[int] = None,
     category_id: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
-    """Qdrant 混合检索（dense + sparse 用 RRF 融合）
+    """Qdrant 混合检索（dense + sparse 用 RRF 融合），走 REST API
 
     与 exp_load.py 入库时的 payload 字段对齐：
     category_id / category_name / source_folder / file_path / text / token_len
@@ -96,39 +99,48 @@ def hybrid_search(
     # 分类过滤（pre-fusion，更高效）
     query_filter = None
     if category_id:
-        query_filter = Filter(
-            must=[FieldCondition(key="category_id", match=MatchValue(value=category_id))]
-        )
+        query_filter = {
+            "must": [
+                {"key": "category_id", "match": {"value": category_id}}
+            ]
+        }
 
-    client = get_qdrant_client()
-    response = client.query_points(
-        collection_name=RAG_COLLECTION_NAME,
-        prefetch=[
-            Prefetch(
-                query=vectors["dense"],
-                using="dense",
-                limit=RAG_DENSE_LIMIT,
-                filter=query_filter,
-            ),
-            Prefetch(
-                query=vectors["sparse"],
-                using="sparse",
-                limit=RAG_SPARSE_LIMIT,
-                filter=query_filter,
-            ),
-        ],
-        query=FusionQuery(fusion=Fusion.RRF),
-        limit=top_k,
-        with_payload=True,
-    )
+    prefetch = [
+        {
+            "query": vectors["dense"],
+            "using": "dense",
+            "limit": RAG_DENSE_LIMIT,
+        },
+        {
+            "query": vectors["sparse"],
+            "using": "sparse",
+            "limit": RAG_SPARSE_LIMIT,
+        },
+    ]
+    if query_filter:
+        prefetch[0]["filter"] = query_filter
+        prefetch[1]["filter"] = query_filter
+
+    body = {
+        "prefetch": prefetch,
+        "query": {"fusion": "RRF"},
+        "limit": top_k,
+        "with_payload": True,
+    }
+
+    url = f"{QDRANT_URL}/collections/{RAG_COLLECTION_NAME}/points/query"
+    logger.info(f"[RAG] 调用 Qdrant 混合检索: {url}, top_k={top_k}")
+    resp = requests.post(url, json=body, timeout=QDRANT_TIMEOUT)
+    resp.raise_for_status()
+    data = resp.json()
 
     results = []
-    for point in response.points:
-        payload = point.payload or {}
+    for point in data.get("result", []):
+        payload = point.get("payload") or {}
         text = payload.get("text", "")
         results.append({
-            "id": str(point.id),
-            "score": float(point.score),
+            "id": str(point.get("id")),
+            "score": float(point.get("score", 0)),
             "category_id": payload.get("category_id"),
             "category_name": payload.get("category_name", ""),
             "source_folder": payload.get("source_folder", ""),

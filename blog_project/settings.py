@@ -438,10 +438,16 @@ HAYSTACK_CONNECTIONS = {
 HAYSTACK_SIGNAL_PROCESSOR = 'haystack.signals.RealtimeSignalProcessor'
 
 # ======================== RAG 向量问答配置 ========================
-# Django 只做流程编排，不加载任何大模型；BGE-M3 / Qdrant / Ollama 均部署在
-# Windows 宿主机，Django 通过局域网 HTTP 调用，全部 GPU 运算在宿主机完成
+# Django 只做流程编排，不加载任何大模型、不依赖任何 ML 库；
+# BGE-M3 / Qdrant / Ollama 均部署在 Windows 宿主机，Django 通过局域网 HTTP 调用，
+# 全部 GPU 运算在宿主机完成。Qdrant 走 REST API，无需 qdrant-client 库。
 RAG_COLLECTION_NAME = env.str('RAG_COLLECTION_NAME', default='exp_hybrid')
 RAG_TOP_K = env.int('RAG_TOP_K', default=5)
+
+# 宿主机 Qdrant REST API（混合检索）
+QDRANT_HOST = env.str('QDRANT_HOST', default='127.0.0.1')
+QDRANT_PORT = env.int('QDRANT_PORT', default=6333)
+QDRANT_TIMEOUT = env.int('QDRANT_TIMEOUT', default=30)
 
 # 宿主机 BGE-M3 Embedding HTTP 服务（embedding_server.py 启动）
 EMBEDDING_HOST = env.str('EMBEDDING_HOST', default='http://127.0.0.1:8000')

@@ -12,14 +12,14 @@ drf-spectacular==0.29.0
 
 # 数据库
 PyMySQL==1.1.0
-qdrant-client==1.19.0
 
-# RAG 向量问答（Django 仅做流程编排，不加载模型）
-# BGE-M3 / Qdrant / Ollama 均部署在 Windows 宿主机，Django 通过 HTTP 调用：
-#   - qdrant-client: 执行混合检索（dense+sparse，RRF 融合）
-#   - requests:      调用宿主机 Embedding 服务(8000) 与 Ollama(11434)
-# 重依赖（torch/transformers/FlagEmbedding）由宿主机 embedding_server.py 承担，
-# 不进入 Django 容器，规避虚拟机算力不足。
+# RAG 向量问答（Django 仅做流程编排，不加载任何模型、不依赖任何 ML 库）
+# BGE-M3 / Qdrant / Ollama 均部署在 Windows 宿主机，Django 全部通过 HTTP 调用：
+#   - Embedding 服务(8000): BGE-M3 编码问题为 dense+sparse 向量
+#   - Qdrant REST API(6333): 混合检索（dense+sparse，RRF 融合）
+#   - Ollama(11434): qwen2 生成答案
+# Django 容器仅需 requests（已有），无需 qdrant-client / torch / transformers 等重依赖，
+# 彻底规避虚拟机算力不足与容器缺包崩溃问题。
 
 
 # 缓存
