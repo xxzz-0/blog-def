@@ -37,11 +37,17 @@ services:
       - "6379:6379"
     volumes:
       - redis_data:/data
-    command: redis-server --appendonly yes --requirepass ${REDIS_PASS}
+    # REDIS_PASS 为空时不加 --requirepass，避免 Redis 开启认证模式但密码为空
+    # 用 $$ 转义，让 shell 在容器内从 env_file 注入的环境变量读取
+    command: sh -c 'if [ -n "$$REDIS_PASS" ]; then exec redis-server --appendonly yes --requirepass "$$REDIS_PASS"; else exec redis-server --appendonly yes; fi'
     networks:
       - blog_network
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli -a ${REDIS_PASS} ping | grep PONG"]
+      test:
+        [
+          "CMD-SHELL",
+          'if [ -n "$$REDIS_PASS" ]; then redis-cli -a "$$REDIS_PASS" ping | grep PONG; else redis-cli ping | grep PONG; fi',
+        ]
       interval: 5s
       timeout: 10s
       retries: 10
