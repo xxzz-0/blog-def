@@ -158,8 +158,8 @@ CELERY_TASK_DEFAULT_QUEUE = 'celery'
 CELERY_TASK_DEFAULT_EXCHANGE = 'celery'
 CELERY_TASK_DEFAULT_ROUTING_KEY = 'celery'
 
-# 2. 使用环境变量配置 Redis 结果存储
-CELERY_RESULT_BACKEND = f'redis://:{redis_pass}@{redis_host}:{redis_port}/{redis_db_celery}'
+# 2. 使用环境变量配置 Redis 结果存储（无密码时不拼接 AUTH）
+CELERY_RESULT_BACKEND = f'redis://:{redis_pass}@{redis_host}:{redis_port}/{redis_db_celery}' if redis_pass else f'redis://{redis_host}:{redis_port}/{redis_db_celery}'
 
 # 3. 连接优化配置（解决超时/重试）
 CELERY_BROKER_CONNECTION_RETRY = True
