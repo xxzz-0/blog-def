@@ -123,7 +123,9 @@ def hybrid_search(
 
     body = {
         "prefetch": prefetch,
-        "query": {"fusion": "RRF"},
+        # 注意：Qdrant REST API 的 fusion 枚举值为小写 "rrf"
+        # （qdrant-client 库内部用大写 Fusion.RRF，但 HTTP 接口序列化为小写）
+        "query": {"fusion": "rrf"},
         "limit": top_k,
         "with_payload": True,
     }
@@ -131,11 +133,15 @@ def hybrid_search(
     url = f"{QDRANT_URL}/collections/{RAG_COLLECTION_NAME}/points/query"
     logger.info(f"[RAG] 调用 Qdrant 混合检索: {url}, top_k={top_k}")
     resp = requests.post(url, json=body, timeout=QDRANT_TIMEOUT)
-    resp.raise_for_status()
+    if resp.status_code != 200:
+        # 打印 Qdrant 返回的具体错误（如向量格式/fusion 枚举错误），便于定位
+        logger.error(f"[RAG] Qdrant 检索失败: HTTP {resp.status_code}, 响应: {resp.text[:1000]}")
+        resp.raise_for_status()
     data = resp.json()
 
     results = []
-    for point in data.get("result", []):
+    # Qdrant Query API 返回结构为 {"result": {"points": [...]}}
+    for point in (data.get("result") or {}).get("points", []):
         payload = point.get("payload") or {}
         text = payload.get("text", "")
         results.append({
