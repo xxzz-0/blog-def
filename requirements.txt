@@ -12,6 +12,15 @@ drf-spectacular==0.29.0
 
 # 数据库
 PyMySQL==1.1.0
+qdrant-client==1.19.0
+
+# RAG 向量问答（Django 仅做流程编排，不加载模型）
+# BGE-M3 / Qdrant / Ollama 均部署在 Windows 宿主机，Django 通过 HTTP 调用：
+#   - qdrant-client: 执行混合检索（dense+sparse，RRF 融合）
+#   - requests:      调用宿主机 Embedding 服务(8000) 与 Ollama(11434)
+# 重依赖（torch/transformers/FlagEmbedding）由宿主机 embedding_server.py 承担，
+# 不进入 Django 容器，规避虚拟机算力不足。
+
 
 # 缓存
 redis==5.0.1

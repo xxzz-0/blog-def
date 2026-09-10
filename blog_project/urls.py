@@ -34,6 +34,7 @@ urlpatterns = [
     path('api/', include('apps.file.urls')),
     path('api/', include('apps.system.urls')),
     path('api/', include('apps.common.urls')),
+    path('api/', include('apps.rag.urls')),
 
 # ========== OpenAPI 文档核心路由 ==========
     # 1. 生成 OpenAPI JSON 文档（供Apifox 导入）

@@ -3,11 +3,13 @@ services:
     image: mysql:8.0
     container_name: blog_mysql
     restart: always
+    env_file:
+      - .env
     environment:
-      MYSQL_ROOT_PASSWORD: 123456
-      MYSQL_DATABASE: blog_db
-      MYSQL_USER: blog_user
-      MYSQL_PASSWORD: 123456
+      MYSQL_ROOT_PASSWORD: ${DB_PASS}
+      MYSQL_DATABASE: ${DB_NAME}
+      MYSQL_USER: ${DB_USER}
+      MYSQL_PASSWORD: ${DB_PASS}
     ports:
       - "3306:3306"
     volumes:
@@ -19,43 +21,43 @@ services:
       test:
         [
           "CMD-SHELL",
-          "mysqladmin ping -h localhost -u blog_user -p123456 --silent",
+          "mysqladmin ping -h localhost -u ${DB_USER} -p${DB_PASS} --silent",
         ]
       interval: 5s
       timeout: 10s
       retries: 10
       start_period: 10s
-
   redis:
     image: redis:7.0
     container_name: blog_redis
     restart: always
+    env_file:
+      - .env
     ports:
       - "6379:6379"
     volumes:
       - redis_data:/data
-    environment:
-      REDIS_PASSWORD: 123456
-    command: redis-server --appendonly yes --requirepass 123456
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASS}
     networks:
       - blog_network
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli -a 123456 ping | grep PONG"]
+      test: ["CMD-SHELL", "redis-cli -a ${REDIS_PASS} ping | grep PONG"]
       interval: 5s
       timeout: 10s
       retries: 10
       start_period: 5s
-
   rabbitmq:
     image: rabbitmq:management
     container_name: blog_rabbitmq
     restart: always
+    env_file:
+      - .env
     ports:
       - "5672:5672"
       - "15672:15672"
     environment:
-      RABBITMQ_DEFAULT_USER: admin
-      RABBITMQ_DEFAULT_PASS: 123456
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS}
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
     networks:
@@ -66,7 +68,17 @@ services:
       timeout: 10s
       retries: 10
       start_period: 15s
-
+  qdrant:
+    image: qdrant/qdrant:v1.18.3
+    container_name: blog_qdrant
+    restart: always
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant_storage:/qdrant/storage
+    networks:
+      - blog_network
   backend:
     build:
       context: .
@@ -81,16 +93,6 @@ services:
       - media_volume:/app/media
     env_file:
       - .env
-    environment:
-      - DJANGO_SETTINGS_MODULE=blog_project.settings
-      - DB_HOST=mysql
-      - DB_PORT=3306
-      - DB_USER=blog_user
-      - DB_PASS=123456
-      - DB_NAME=blog_db
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - REDIS_PASS=123456
     command: gunicorn --bind 0.0.0.0:8000 blog_project.wsgi:application --workers 3 --threads 4 --timeout 120
     depends_on:
       mysql:
@@ -99,9 +101,10 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
+      qdrant:
+        condition: service_started
     networks:
       - blog_network
-
   celery_worker:
     image: blog_backend:local
     container_name: blog_celery_worker
@@ -112,16 +115,11 @@ services:
       - media_volume:/app/media
     env_file:
       - .env
-    environment:
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - REDIS_PASS=123456
     depends_on:
       backend:
         condition: service_started
     networks:
       - blog_network
-
   celery_beat:
     image: blog_backend:local
     container_name: blog_celery_beat
@@ -131,22 +129,17 @@ services:
       - .:/app
     env_file:
       - .env
-    environment:
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - REDIS_PASS=123456
     depends_on:
       backend:
         condition: service_started
     networks:
       - blog_network
-
 volumes:
   mysql_data:
   redis_data:
   rabbitmq_data:
   media_volume:
-
+  qdrant_storage:
 networks:
   blog_network:
     driver: bridge
