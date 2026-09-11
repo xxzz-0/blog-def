@@ -17,6 +17,7 @@ RAG 问答编排服务（Django 只做流程编排，不加载任何大模型、
 - 混合检索与 exp_load.py 入库时的 dense / sparse 向量结构严格对齐
 """
 import os
+import json
 import time
 import logging
 from typing import List, Dict, Optional, Any
@@ -27,9 +28,14 @@ logger = logging.getLogger('apps.rag')
 
 # ==================== 配置（启动时读取 env）====================
 RAG_COLLECTION_NAME = os.getenv('RAG_COLLECTION_NAME', 'exp_hybrid')
-RAG_TOP_K = int(os.getenv('RAG_TOP_K', '5'))
+# 混合检索召回的候选数（送 Rerank 前的数量）
+RAG_RETRIEVAL_TOP_K = int(os.getenv('RAG_RETRIEVAL_TOP_K', '10'))
+# Rerank 重排后送入 LLM 的最终片段数
+RAG_FINAL_TOP_K = int(os.getenv('RAG_FINAL_TOP_K', '3'))
 RAG_DENSE_LIMIT = int(os.getenv('RAG_DENSE_LIMIT', '20'))
 RAG_SPARSE_LIMIT = int(os.getenv('RAG_SPARSE_LIMIT', '20'))
+# 是否启用 Rerank（宿主机 BGE-Reranker 服务不可用时关闭，降级为直接用混合检索结果）
+RERANK_ENABLED = os.getenv('RERANK_ENABLED', 'true').lower() == 'true'
 
 # 宿主机 Qdrant REST API
 QDRANT_HOST = os.getenv('QDRANT_HOST', '127.0.0.1')
@@ -158,6 +164,38 @@ def hybrid_search(
     return results
 
 
+def rerank(query: str, contexts: List[Dict[str, Any]], top_k: int = RAG_FINAL_TOP_K) -> List[Dict[str, Any]]:
+    """调用宿主机 BGE-Reranker 对混合检索结果重排，返回分数最高的 top_k 个
+
+    服务端接口：POST {EMBEDDING_HOST}/rerank
+    请求体：{"query": "问题", "documents": ["片段1", "片段2", ...]}
+    响应体：{"code": 200, "data": [{"index": 0, "score": 0.92}, ...]}（按分数降序）
+    """
+    if not contexts:
+        return contexts
+    documents = [ctx.get("text", "") for ctx in contexts]
+    payload = {"query": query, "documents": documents}
+    url = f"{EMBEDDING_HOST}/rerank"
+    logger.info(f"[RAG] 调用 Rerank 服务: {url}, 候选数={len(contexts)}")
+    resp = requests.post(url, json=payload, timeout=EMBEDDING_TIMEOUT)
+    resp.raise_for_status()
+    data = resp.json()
+    if data.get("code") != 200 or not data.get("data"):
+        raise RuntimeError(f"Rerank 服务返回异常: {data.get('msg')}")
+
+    ranked = data["data"]
+    # 按分数降序取 top_k，重建 context 列表（带上 rerank 分数）
+    results = []
+    for item in ranked[:top_k]:
+        idx = item["index"]
+        if 0 <= idx < len(contexts):
+            ctx = dict(contexts[idx])
+            ctx["rerank_score"] = float(item.get("score", 0))
+            results.append(ctx)
+    logger.info(f"[RAG] Rerank 完成: {len(contexts)} -> {len(results)} 条，最高分={results[0]['rerank_score']:.4f}" if results else "[RAG] Rerank 完成: 无结果")
+    return results
+
+
 def build_prompt(question: str, contexts: List[Dict[str, Any]]) -> str:
     """构造 RAG prompt：将检索片段按 [n] 编号注入"""
     if not contexts:
@@ -211,19 +249,39 @@ def call_ollama(user_prompt: str, history: Optional[List[Dict]] = None) -> str:
     return data.get("message", {}).get("content", "").strip()
 
 
+def retrieve_and_rerank(
+    question: str,
+    category_id: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """检索 + 重排，返回最终送入 LLM 的 context 列表"""
+    # 1. 混合检索召回候选
+    candidates = hybrid_search(question, top_k=RAG_RETRIEVAL_TOP_K, category_id=category_id)
+    if not candidates:
+        return []
+
+    # 2. Rerank 重排（可选，宿主机服务不可用时降级）
+    if RERANK_ENABLED:
+        try:
+            return rerank(question, candidates, top_k=RAG_FINAL_TOP_K)
+        except Exception as e:
+            logger.warning(f"[RAG] Rerank 失败，降级使用混合检索结果: {e}")
+            return candidates[:RAG_FINAL_TOP_K]
+    else:
+        return candidates[:RAG_FINAL_TOP_K]
+
+
 def ask(
     question: str,
     history: Optional[List[Dict]] = None,
     category_id: Optional[int] = None,
-    top_k: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """RAG 问答主入口：Embedding → Qdrant 检索 → 构造 prompt → Ollama 生成"""
+    """RAG 问答主入口（非流式）：Embedding → Qdrant 检索 → Rerank → Ollama 生成"""
     if not question or not question.strip():
         return {"answer": "请输入问题", "sources": [], "query_time_ms": 0}
 
     t0 = time.time()
     try:
-        contexts = hybrid_search(question, top_k=top_k, category_id=category_id)
+        contexts = retrieve_and_rerank(question, category_id=category_id)
     except Exception as e:
         logger.error(f"[RAG] 检索失败: {e}", exc_info=True)
         return {
@@ -248,3 +306,83 @@ def ask(
         "sources": contexts,
         "query_time_ms": int((time.time() - t0) * 1000),
     }
+
+
+def call_ollama_stream(user_prompt: str, history: Optional[List[Dict]] = None):
+    """流式调用 Ollama，逐个 yield token 字符串"""
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    if history:
+        for msg in history[-6:]:
+            role = msg.get("role")
+            content = msg.get("content")
+            if role in ("user", "assistant") and content:
+                messages.append({"role": role, "content": content})
+    messages.append({"role": "user", "content": user_prompt})
+
+    payload = {
+        "model": OLLAMA_MODEL,
+        "messages": messages,
+        "stream": True,
+        "options": {
+            "temperature": OLLAMA_TEMPERATURE,
+            "num_predict": OLLAMA_MAX_TOKENS,
+        },
+    }
+    url = f"{OLLAMA_HOST}/api/chat"
+    logger.info(f"[RAG] 流式调用 Ollama: model={OLLAMA_MODEL}, messages={len(messages)}")
+    # stream=True + 较大 read 超时，连接超时走 OLLAMA_TIMEOUT
+    with requests.post(url, json=payload, stream=True, timeout=(OLLAMA_TIMEOUT, 600)) as resp:
+        resp.raise_for_status()
+        for line in resp.iter_lines(decode_unicode=True):
+            if not line:
+                continue
+            try:
+                chunk = json.loads(line)
+            except ValueError:
+                continue
+            if chunk.get("done"):
+                break
+            token = chunk.get("message", {}).get("content", "")
+            if token:
+                yield token
+
+
+def ask_stream(
+    question: str,
+    history: Optional[List[Dict]] = None,
+    category_id: Optional[int] = None,
+):
+    """RAG 问答流式生成器，yield 事件字典：
+      - {"type": "sources", "data": [...]}   检索来源（检索+重排完成后发送一次）
+      - {"type": "token", "data": "..."}     LLM 生成的每个 token
+      - {"type": "error", "data": "消息"}     错误信息
+      - {"type": "done", "data": "耗时ms"}    完成
+    """
+    if not question or not question.strip():
+        yield {"type": "error", "data": "请输入问题"}
+        yield {"type": "done", "data": 0}
+        return
+
+    t0 = time.time()
+    # 检索 + 重排
+    try:
+        contexts = retrieve_and_rerank(question, category_id=category_id)
+    except Exception as e:
+        logger.error(f"[RAG] 检索失败: {e}", exc_info=True)
+        yield {"type": "error", "data": f"检索失败：{str(e)}"}
+        yield {"type": "done", "data": int((time.time() - t0) * 1000)}
+        return
+
+    # 把检索来源先发给前端（让用户看到引用了哪些资料）
+    yield {"type": "sources", "data": contexts}
+
+    prompt = build_prompt(question, contexts)
+    # 流式生成
+    try:
+        for token in call_ollama_stream(prompt, history=history):
+            yield {"type": "token", "data": token}
+    except Exception as e:
+        logger.error(f"[RAG] LLM 流式生成失败: {e}", exc_info=True)
+        yield {"type": "error", "data": f"LLM 调用失败：{str(e)}"}
+
+    yield {"type": "done", "data": int((time.time() - t0) * 1000)}
