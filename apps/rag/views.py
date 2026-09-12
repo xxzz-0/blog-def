@@ -15,6 +15,8 @@ RAG 问答 API：
 - 流式结束后把 assistant 完整答案落库
 """
 import json
+import re
+import time
 import logging
 
 from django.shortcuts import get_object_or_404
@@ -28,6 +30,20 @@ from . import services
 from .models import RagSession, RagMessage
 
 logger = logging.getLogger('apps.rag')
+
+
+class RagAskThrottle(ScopedRateThrottle):
+    """RAG 提问限流（rag_ask: 10/minute）
+
+    eval_mode 请求（RAGAS 批量评估）豁免限流，避免批量评估触发 429。
+    """
+    def allow_request(self, request, view):
+        try:
+            if isinstance(request.data, dict) and request.data.get('eval_mode'):
+                return True
+        except Exception:
+            pass
+        return super().allow_request(request, view)
 
 
 class RagSessionViewSet(viewsets.ViewSet):
@@ -91,12 +107,18 @@ class RagViewSet(viewsets.ViewSet):
     请求体示例（ask/stream 均支持）：
         {
             "question": "Promise.all 和 Promise.race 的区别？",
-            "category_id": 1,         // 可选，按分类过滤检索范围
-            "session_id": 12          // 可选，不传则自动创建新会话
+            "category_id": 1,          // 可选，按分类过滤检索范围
+            "session_id": 12,          // 可选，不传则自动创建新会话
+
+            // —— 以下为评估实验参数（RAGAS 批量评估用，前端不传则与线上一致）——
+            "eval_mode": true,               // 评估模式：非流式、不建会话不落库、豁免限流
+            "collection_name": "exp_hybrid", // 可选，指定 Qdrant 集合（A 组用 fullstack_corpus）
+            "retrieval_mode": "hybrid",      // 可选，hybrid(默认) / dense（A 组纯稠密）
+            "rerank_enabled": false          // 可选，显式覆盖 .env 的 RERANK_ENABLED
         }
     """
     permission_classes = [permissions.IsAuthenticated]
-    throttle_classes = [ScopedRateThrottle]
+    throttle_classes = [RagAskThrottle]
     throttle_scope = 'rag_ask'
 
     # ---------- 内部工具 ----------
@@ -108,6 +130,33 @@ class RagViewSet(viewsets.ViewSet):
             return int(category_id)
         except (TypeError, ValueError):
             return None
+
+    def _parse_eval_params(self, request):
+        """解析评估实验参数（前端不传则全部回退线上默认行为）
+
+        返回 (collection_name, retrieval_mode, rerank_enabled, eval_mode)
+        """
+        data = request.data
+
+        collection_name = str(data.get('collection_name') or '').strip() or None
+        # 集合名会拼进 Qdrant URL path，白名单校验防注入
+        if collection_name and not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', collection_name):
+            collection_name = None
+
+        retrieval_mode = data.get('retrieval_mode') or 'hybrid'
+        if retrieval_mode not in ('hybrid', 'dense'):
+            retrieval_mode = 'hybrid'
+
+        rerank_raw = data.get('rerank_enabled', None)
+        if rerank_raw is None:
+            rerank_enabled = None          # 用 .env 的 RERANK_ENABLED 默认值
+        elif isinstance(rerank_raw, bool):
+            rerank_enabled = rerank_raw
+        else:
+            rerank_enabled = str(rerank_raw).strip().lower() == 'true'
+
+        eval_mode = bool(data.get('eval_mode'))
+        return collection_name, retrieval_mode, rerank_enabled, eval_mode
 
     def _resolve_session(self, request, question):
         """取/建会话，并保存本轮 user 消息；返回 (session, history)
@@ -153,6 +202,7 @@ class RagViewSet(viewsets.ViewSet):
             )
 
         category_id = self._parse_category(request)
+        collection_name, retrieval_mode, rerank_enabled, _ = self._parse_eval_params(request)
 
         session, history, err = self._resolve_session(request, question)
         if err is not None:
@@ -163,6 +213,9 @@ class RagViewSet(viewsets.ViewSet):
                 question=question,
                 history=history,
                 category_id=category_id,
+                collection_name=collection_name,
+                retrieval_mode=retrieval_mode,
+                rerank_enabled=rerank_enabled,
             )
             # 答案落库
             if result.get("answer"):
@@ -199,6 +252,29 @@ class RagViewSet(viewsets.ViewSet):
             )
 
         category_id = self._parse_category(request)
+        collection_name, retrieval_mode, rerank_enabled, eval_mode = self._parse_eval_params(request)
+
+        # ---------- 评估模式（RAGAS 批量评估）----------
+        # 与线上完全同一套业务链路（retrieve_and_rerank → build_prompt → Ollama），
+        # 但不建会话、不落库、不走流式，一次性返回检索上下文 + 答案
+        if eval_mode:
+            t0 = time.time()
+            result = services.ask(
+                question=question,
+                history=None,
+                category_id=category_id,
+                collection_name=collection_name,
+                retrieval_mode=retrieval_mode,
+                rerank_enabled=rerank_enabled,
+            )
+            result["retrieved_contexts"] = result.get("sources", [])
+            result["eval_config"] = {
+                "collection_name": collection_name or services.RAG_COLLECTION_NAME,
+                "retrieval_mode": retrieval_mode,
+                "rerank_enabled": services.RERANK_ENABLED if rerank_enabled is None else rerank_enabled,
+            }
+            result["eval_time_ms"] = int((time.time() - t0) * 1000)
+            return Response({"code": 200, "msg": "success", "data": result})
 
         session, history, err = self._resolve_session(request, question)
         if err is not None:
@@ -216,6 +292,9 @@ class RagViewSet(viewsets.ViewSet):
                     question=question,
                     history=history,
                     category_id=category_id,
+                    collection_name=collection_name,
+                    retrieval_mode=retrieval_mode,
+                    rerank_enabled=rerank_enabled,
                 ):
                     if event.get("type") == "token":
                         answer_parts.append(event.get("data") or "")

@@ -169,13 +169,21 @@ def hybrid_search(
     query: str,
     top_k: Optional[int] = None,
     category_id: Optional[int] = None,
+    collection_name: Optional[str] = None,
+    retrieval_mode: str = 'hybrid',
 ) -> List[Dict[str, Any]]:
-    """Qdrant 混合检索（dense + sparse 用 RRF 融合），走 REST API
+    """Qdrant 检索，走 REST API
+
+    - 默认混合检索：dense + sparse 双路召回，RRF 融合
+    - retrieval_mode='dense'：仅稠密单路检索（评估 A 组用，也兼容无 sparse 向量的集合）
+    - collection_name：评估时可指定集合（fullstack_corpus / exp_hybrid），
+      不传则用 .env 的 RAG_COLLECTION_NAME，线上行为不变
 
     与 exp_load.py 入库时的 payload 字段对齐：
     category_id / category_name / source_folder / file_path / text / token_len
     """
-    top_k = top_k or RAG_TOP_K
+    top_k = top_k or RAG_RETRIEVAL_TOP_K
+    coll = collection_name or RAG_COLLECTION_NAME
     vectors = embed_query(query)
 
     # 分类过滤（pre-fusion，更高效）
@@ -187,33 +195,44 @@ def hybrid_search(
             ]
         }
 
-    prefetch = [
-        {
+    if retrieval_mode == 'dense':
+        # 纯稠密检索（评估 A 组）：单路 dense 向量，不走 RRF 融合
+        body = {
             "query": vectors["dense"],
-            "using": "dense",
-            "limit": RAG_DENSE_LIMIT,
-        },
-        {
-            "query": vectors["sparse"],
-            "using": "sparse",
-            "limit": RAG_SPARSE_LIMIT,
-        },
-    ]
-    if query_filter:
-        prefetch[0]["filter"] = query_filter
-        prefetch[1]["filter"] = query_filter
+            "limit": top_k,
+            "with_payload": True,
+        }
+        if query_filter:
+            body["filter"] = query_filter
+    else:
+        # 混合检索（线上默认 / 评估 B、C 组）：dense + sparse 双路召回，RRF 融合
+        prefetch = [
+            {
+                "query": vectors["dense"],
+                "using": "dense",
+                "limit": RAG_DENSE_LIMIT,
+            },
+            {
+                "query": vectors["sparse"],
+                "using": "sparse",
+                "limit": RAG_SPARSE_LIMIT,
+            },
+        ]
+        if query_filter:
+            prefetch[0]["filter"] = query_filter
+            prefetch[1]["filter"] = query_filter
 
-    body = {
-        "prefetch": prefetch,
-        # 注意：Qdrant REST API 的 fusion 枚举值为小写 "rrf"
-        # （qdrant-client 库内部用大写 Fusion.RRF，但 HTTP 接口序列化为小写）
-        "query": {"fusion": "rrf"},
-        "limit": top_k,
-        "with_payload": True,
-    }
+        body = {
+            "prefetch": prefetch,
+            # 注意：Qdrant REST API 的 fusion 枚举值为小写 "rrf"
+            # （qdrant-client 库内部用大写 Fusion.RRF，但 HTTP 接口序列化为小写）
+            "query": {"fusion": "rrf"},
+            "limit": top_k,
+            "with_payload": True,
+        }
 
-    url = f"{QDRANT_URL}/collections/{RAG_COLLECTION_NAME}/points/query"
-    logger.info(f"[RAG] 调用 Qdrant 混合检索: {url}, top_k={top_k}")
+    url = f"{QDRANT_URL}/collections/{coll}/points/query"
+    logger.info(f"[RAG] 调用 Qdrant 检索: {url}, mode={retrieval_mode}, top_k={top_k}")
     resp = requests.post(url, json=body, timeout=QDRANT_TIMEOUT)
     if resp.status_code != 200:
         # 打印 Qdrant 返回的具体错误（如向量格式/fusion 枚举错误），便于定位
@@ -320,19 +339,36 @@ def call_ollama(user_prompt: str, history: Optional[List[Dict]] = None) -> str:
 def retrieve_and_rerank(
     question: str,
     category_id: Optional[int] = None,
+    collection_name: Optional[str] = None,
+    retrieval_mode: str = 'hybrid',
+    rerank_enabled: Optional[bool] = None,
 ) -> List[Dict[str, Any]]:
-    """检索 + 重排，返回最终送入 LLM 的 context 列表"""
-    # 1. 混合检索召回候选
-    candidates = hybrid_search(question, top_k=RAG_RETRIEVAL_TOP_K, category_id=category_id)
+    """检索 + 重排，返回最终送入 LLM 的 context 列表
+
+    评估实验参数（不传则与线上一致）：
+    - collection_name：指定 Qdrant 集合
+    - retrieval_mode：'hybrid'（默认）/ 'dense'（纯稠密）
+    - rerank_enabled：None 用 .env 的 RERANK_ENABLED；评估时显式传 True/False 覆盖
+    """
+    rerank_on = RERANK_ENABLED if rerank_enabled is None else bool(rerank_enabled)
+
+    # 1. 检索召回候选
+    candidates = hybrid_search(
+        question,
+        top_k=RAG_RETRIEVAL_TOP_K,
+        category_id=category_id,
+        collection_name=collection_name,
+        retrieval_mode=retrieval_mode,
+    )
     if not candidates:
         return []
 
     # 2. Rerank 重排（可选，宿主机服务不可用时降级）
-    if RERANK_ENABLED:
+    if rerank_on:
         try:
             return rerank(question, candidates, top_k=RAG_FINAL_TOP_K)
         except Exception as e:
-            logger.warning(f"[RAG] Rerank 失败，降级使用混合检索结果: {e}")
+            logger.warning(f"[RAG] Rerank 失败，降级使用检索结果: {e}")
             return candidates[:RAG_FINAL_TOP_K]
     else:
         return candidates[:RAG_FINAL_TOP_K]
@@ -342,6 +378,9 @@ def ask(
     question: str,
     history: Optional[List[Dict]] = None,
     category_id: Optional[int] = None,
+    collection_name: Optional[str] = None,
+    retrieval_mode: str = 'hybrid',
+    rerank_enabled: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """RAG 问答主入口（非流式）：Embedding → Qdrant 检索 → Rerank → Ollama 生成"""
     if not question or not question.strip():
@@ -349,7 +388,13 @@ def ask(
 
     t0 = time.time()
     try:
-        contexts = retrieve_and_rerank(question, category_id=category_id)
+        contexts = retrieve_and_rerank(
+            question,
+            category_id=category_id,
+            collection_name=collection_name,
+            retrieval_mode=retrieval_mode,
+            rerank_enabled=rerank_enabled,
+        )
     except Exception as e:
         logger.error(f"[RAG] 检索失败: {e}", exc_info=True)
         return {
@@ -412,6 +457,9 @@ def ask_stream(
     question: str,
     history: Optional[List[Dict]] = None,
     category_id: Optional[int] = None,
+    collection_name: Optional[str] = None,
+    retrieval_mode: str = 'hybrid',
+    rerank_enabled: Optional[bool] = None,
 ):
     """RAG 问答流式生成器，yield 事件字典：
       - {"type": "sources", "data": [...]}   检索来源（检索+重排完成后发送一次）
@@ -427,7 +475,13 @@ def ask_stream(
     t0 = time.time()
     # 检索 + 重排
     try:
-        contexts = retrieve_and_rerank(question, category_id=category_id)
+        contexts = retrieve_and_rerank(
+            question,
+            category_id=category_id,
+            collection_name=collection_name,
+            retrieval_mode=retrieval_mode,
+            rerank_enabled=rerank_enabled,
+        )
     except Exception as e:
         logger.error(f"[RAG] 检索失败: {e}", exc_info=True)
         yield {"type": "error", "data": f"检索失败：{str(e)}"}
