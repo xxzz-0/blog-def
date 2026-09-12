@@ -158,6 +158,21 @@ class RagViewSet(viewsets.ViewSet):
         eval_mode = bool(data.get('eval_mode'))
         return collection_name, retrieval_mode, rerank_enabled, eval_mode
 
+    def _parse_mode_and_editor(self, request):
+        """解析建议模式参数
+
+        - mode: 'answer'（默认，普通问答）/ 'suggest'（建议模式，结合编辑器内容）
+        - editor_content: 编辑器富文本 HTML 字符串（建议模式用，服务端去标签+截断）
+        """
+        data = request.data
+        mode = data.get('mode') or 'answer'
+        if mode not in ('answer', 'suggest'):
+            mode = 'answer'
+        editor_content = data.get('editor_content') or ''
+        if not isinstance(editor_content, str):
+            editor_content = ''
+        return mode, editor_content
+
     def _resolve_session(self, request, question):
         """取/建会话，并保存本轮 user 消息；返回 (session, history)
 
@@ -203,6 +218,7 @@ class RagViewSet(viewsets.ViewSet):
 
         category_id = self._parse_category(request)
         collection_name, retrieval_mode, rerank_enabled, _ = self._parse_eval_params(request)
+        mode, editor_content = self._parse_mode_and_editor(request)
 
         session, history, err = self._resolve_session(request, question)
         if err is not None:
@@ -216,6 +232,8 @@ class RagViewSet(viewsets.ViewSet):
                 collection_name=collection_name,
                 retrieval_mode=retrieval_mode,
                 rerank_enabled=rerank_enabled,
+                editor_content=editor_content,
+                mode=mode,
             )
             # 答案落库
             if result.get("answer"):
@@ -253,6 +271,7 @@ class RagViewSet(viewsets.ViewSet):
 
         category_id = self._parse_category(request)
         collection_name, retrieval_mode, rerank_enabled, eval_mode = self._parse_eval_params(request)
+        mode, editor_content = self._parse_mode_and_editor(request)
 
         # ---------- 评估模式（RAGAS 批量评估）----------
         # 与线上完全同一套业务链路（retrieve_and_rerank → build_prompt → Ollama），
@@ -295,6 +314,8 @@ class RagViewSet(viewsets.ViewSet):
                     collection_name=collection_name,
                     retrieval_mode=retrieval_mode,
                     rerank_enabled=rerank_enabled,
+                    editor_content=editor_content,
+                    mode=mode,
                 ):
                     if event.get("type") == "token":
                         answer_parts.append(event.get("data") or "")

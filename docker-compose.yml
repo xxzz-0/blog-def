@@ -99,7 +99,8 @@ services:
       - media_volume:/app/media
     env_file:
       - .env
-    command: gunicorn --bind 0.0.0.0:8000 blog_project.wsgi:application --workers 3 --threads 4 --timeout 120
+    # 启动前自动执行数据库迁移（单实例部署适用），再起 gunicorn
+    command: sh -c "python manage.py migrate --noinput && gunicorn --bind 0.0.0.0:8000 blog_project.wsgi:application --workers 3 --threads 4 --timeout 120"
     depends_on:
       mysql:
         condition: service_healthy

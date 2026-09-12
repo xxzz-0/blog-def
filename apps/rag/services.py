@@ -17,9 +17,11 @@ RAG 问答编排服务（Django 只做流程编排，不加载任何大模型、
 - 混合检索与 exp_load.py 入库时的 dense / sparse 向量结构严格对齐
 """
 import os
+import re
 import json
 import time
 import logging
+from html import unescape as _html_unescape
 from typing import List, Dict, Optional, Any
 
 import requests
@@ -41,6 +43,9 @@ RERANK_ENABLED = os.getenv('RERANK_ENABLED', 'true').lower() == 'true'
 RAG_HISTORY_MAX_ROUNDS = int(os.getenv('RAG_HISTORY_MAX_ROUNDS', '6'))
 RAG_HISTORY_MAX_TOKENS = int(os.getenv('RAG_HISTORY_MAX_TOKENS', '2000'))
 RAG_SUMMARY_ENABLED = os.getenv('RAG_SUMMARY_ENABLED', 'false').lower() == 'true'
+
+# 建议模式：编辑器内容送入 prompt 的最大字符数（超出截断，防止稀释注意力/拖慢 prefill）
+RAG_EDITOR_MAX_CHARS = int(os.getenv('RAG_EDITOR_MAX_CHARS', '6000'))
 
 # 宿主机 Qdrant REST API
 QDRANT_HOST = os.getenv('QDRANT_HOST', '127.0.0.1')
@@ -69,6 +74,35 @@ SYSTEM_PROMPT = """你是一名专业的技术问答助手。请严格基于【�
 4. 在引用资料的位置使用形如 [1] [2] 的角标，标注引用编号；
 5. 如资料中有代码示例，按需引用并保留原始格式（使用 ```代码块```）；
 6. 不要编造资料中不存在的事实。"""
+
+# 建议模式系统提示词：结合编辑器内容给出写作建议，不直接改写全文
+SUGGEST_SYSTEM_PROMPT = """你是一名专业的技术文章写作助手。用户正在编写文章，请结合【当前文章内容】和【检索资料】，针对用户的问题给出修改建议。
+
+要求：
+1. 以"建议"的形式输出：指出当前内容在结构、表述、准确性、完整性上的问题，并给出改进方向，不要直接改写或输出整篇文章；
+2. 建议必须具体、可执行，按条列出，重要问题排在前面；
+3. 事实性内容以【检索资料】为准，可在建议中引用资料角标 [1] [2]；
+4. 【当前文章内容】仅供分析，不要把它当成检索资料来源；对话历史仅供理解上下文，都不是知识来源；
+5. 如资料中有代码示例，按需引用并保留原始格式（使用 ```代码块```）；
+6. 如文章内容已很好地覆盖了用户关心的问题，可以直接说明并给出少量增强建议。"""
+
+
+def strip_html(raw: str, max_chars: Optional[int] = None) -> str:
+    """编辑器富文本 HTML → 纯文本（去 script/style、去标签、解实体、压空白）
+
+    编辑器（contenteditable）内容是 HTML，直接送 prompt 会浪费大量 token，
+    去标签后再按 max_chars 截断（默认 RAG_EDITOR_MAX_CHARS）。
+    """
+    if not raw:
+        return ""
+    text = re.sub(r'<script[\s\S]*?</script>|<style[\s\S]*?</style>', ' ', raw)
+    text = re.sub(r'<[^>]+>', ' ', text)
+    text = _html_unescape(text)
+    text = re.sub(r'\s+', ' ', text).strip()
+    max_chars = max_chars or RAG_EDITOR_MAX_CHARS
+    if len(text) > max_chars:
+        text = text[:max_chars] + "……（内容过长已截断）"
+    return text
 
 
 def estimate_tokens(text: str) -> int:
@@ -128,13 +162,18 @@ def trim_history(
     return kept
 
 
-def build_messages(user_prompt: str, history: Optional[List[Dict]] = None) -> List[Dict]:
+def build_messages(
+    user_prompt: str,
+    history: Optional[List[Dict]] = None,
+    system_prompt: Optional[str] = None,
+) -> List[Dict]:
     """组装 Ollama chat 消息序列：system → 裁剪后的历史对话 → 当前 user prompt
 
     结构上天然区分"历史对话"（messages 中间段）与"当前检索知识"
-    （user_prompt 内的【检索资料】区），配合 SYSTEM_PROMPT 的第 2 条约束防混淆。
+    （user_prompt 内的【检索资料】区），配合 system prompt 的约束防混淆。
+    建议模式传 system_prompt=SUGGEST_SYSTEM_PROMPT。
     """
-    messages = [{'role': 'system', 'content': SYSTEM_PROMPT}]
+    messages = [{'role': 'system', 'content': system_prompt or SYSTEM_PROMPT}]
     for msg in trim_history(history):
         messages.append({'role': msg['role'], 'content': msg['content']})
     messages.append({'role': 'user', 'content': user_prompt})
@@ -291,33 +330,50 @@ def rerank(query: str, contexts: List[Dict[str, Any]], top_k: int = RAG_FINAL_TO
     return results
 
 
-def build_prompt(question: str, contexts: List[Dict[str, Any]]) -> str:
-    """构造 RAG prompt：将检索片段按 [n] 编号注入"""
+def build_prompt(
+    question: str,
+    contexts: List[Dict[str, Any]],
+    editor_content: Optional[str] = None,
+    mode: str = 'answer',
+) -> str:
+    """构造 RAG prompt：将检索片段按 [n] 编号注入
+
+    mode='suggest'（建议模式）：额外注入【当前文章内容】区（HTML 去标签后截断），
+    配合 SUGGEST_SYSTEM_PROMPT 让 LLM 输出修改建议而非直接答案。
+    """
     if not contexts:
-        return (
-            f"【用户问题】\n{question}\n\n"
-            f"（未检索到相关资料，请基于通用知识回答并说明无资料支撑）"
-        )
+        context_str = "（未检索到相关资料，请基于通用知识回答并说明无资料支撑）"
+    else:
+        context_blocks = []
+        for i, ctx in enumerate(contexts, 1):
+            cat = ctx.get("category_name", "")
+            path = ctx.get("file_path", "")
+            text = ctx.get("text", "")
+            header = f"[{i}] 分类: {cat} | 来源: {path}" if (cat or path) else f"[{i}]"
+            context_blocks.append(f"{header}\n{text}")
+        context_str = "\n\n".join(context_blocks)
 
-    context_blocks = []
-    for i, ctx in enumerate(contexts, 1):
-        cat = ctx.get("category_name", "")
-        path = ctx.get("file_path", "")
-        text = ctx.get("text", "")
-        header = f"[{i}] 分类: {cat} | 来源: {path}" if (cat or path) else f"[{i}]"
-        context_blocks.append(f"{header}\n{text}")
-    context_str = "\n\n".join(context_blocks)
+    parts = [f"【检索资料】\n{context_str}"]
 
-    return (
-        f"【检索资料】\n{context_str}\n\n"
-        f"【用户问题】\n{question}\n\n"
-        f"【你的回答】"
-    )
+    if mode == 'suggest':
+        article = strip_html(editor_content) if editor_content else ""
+        if article:
+            parts.append(f"【当前文章内容】\n{article}")
+        else:
+            parts.append("【当前文章内容】\n（文章内容为空，请给出从零开始的写作建议）")
+
+    parts.append(f"【用户问题】\n{question}")
+    parts.append("【你的建议】" if mode == 'suggest' else "【你的回答】")
+    return "\n\n".join(parts)
 
 
-def call_ollama(user_prompt: str, history: Optional[List[Dict]] = None) -> str:
+def call_ollama(
+    user_prompt: str,
+    history: Optional[List[Dict]] = None,
+    system_prompt: Optional[str] = None,
+) -> str:
     """HTTP 调用宿主机 Ollama 生成答案（非流式）"""
-    messages = build_messages(user_prompt, history)
+    messages = build_messages(user_prompt, history, system_prompt=system_prompt)
 
     payload = {
         "model": OLLAMA_MODEL,
@@ -381,8 +437,13 @@ def ask(
     collection_name: Optional[str] = None,
     retrieval_mode: str = 'hybrid',
     rerank_enabled: Optional[bool] = None,
+    editor_content: Optional[str] = None,
+    mode: str = 'answer',
 ) -> Dict[str, Any]:
-    """RAG 问答主入口（非流式）：Embedding → Qdrant 检索 → Rerank → Ollama 生成"""
+    """RAG 问答主入口（非流式）：Embedding → Qdrant 检索 → Rerank → Ollama 生成
+
+    mode='suggest'（建议模式）：结合 editor_content（编辑器富文本 HTML）给写作建议。
+    """
     if not question or not question.strip():
         return {"answer": "请输入问题", "sources": [], "query_time_ms": 0}
 
@@ -403,9 +464,13 @@ def ask(
             "query_time_ms": int((time.time() - t0) * 1000),
         }
 
-    prompt = build_prompt(question, contexts)
+    prompt = build_prompt(question, contexts, editor_content=editor_content, mode=mode)
     try:
-        answer = call_ollama(prompt, history=history)
+        answer = call_ollama(
+            prompt,
+            history=history,
+            system_prompt=SUGGEST_SYSTEM_PROMPT if mode == 'suggest' else None,
+        )
     except Exception as e:
         logger.error(f"[RAG] LLM 生成失败: {e}", exc_info=True)
         return {
@@ -421,9 +486,13 @@ def ask(
     }
 
 
-def call_ollama_stream(user_prompt: str, history: Optional[List[Dict]] = None):
+def call_ollama_stream(
+    user_prompt: str,
+    history: Optional[List[Dict]] = None,
+    system_prompt: Optional[str] = None,
+):
     """流式调用 Ollama，逐个 yield token 字符串"""
-    messages = build_messages(user_prompt, history)
+    messages = build_messages(user_prompt, history, system_prompt=system_prompt)
 
     payload = {
         "model": OLLAMA_MODEL,
@@ -460,12 +529,16 @@ def ask_stream(
     collection_name: Optional[str] = None,
     retrieval_mode: str = 'hybrid',
     rerank_enabled: Optional[bool] = None,
+    editor_content: Optional[str] = None,
+    mode: str = 'answer',
 ):
     """RAG 问答流式生成器，yield 事件字典：
       - {"type": "sources", "data": [...]}   检索来源（检索+重排完成后发送一次）
       - {"type": "token", "data": "..."}     LLM 生成的每个 token
       - {"type": "error", "data": "消息"}     错误信息
       - {"type": "done", "data": "耗时ms"}    完成
+
+    mode='suggest'（建议模式）：结合 editor_content（编辑器富文本 HTML）给写作建议。
     """
     if not question or not question.strip():
         yield {"type": "error", "data": "请输入问题"}
@@ -491,10 +564,14 @@ def ask_stream(
     # 把检索来源先发给前端（让用户看到引用了哪些资料）
     yield {"type": "sources", "data": contexts}
 
-    prompt = build_prompt(question, contexts)
+    prompt = build_prompt(question, contexts, editor_content=editor_content, mode=mode)
     # 流式生成
     try:
-        for token in call_ollama_stream(prompt, history=history):
+        for token in call_ollama_stream(
+            prompt,
+            history=history,
+            system_prompt=SUGGEST_SYSTEM_PROMPT if mode == 'suggest' else None,
+        ):
             yield {"type": "token", "data": token}
     except Exception as e:
         logger.error(f"[RAG] LLM 流式生成失败: {e}", exc_info=True)
