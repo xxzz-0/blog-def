@@ -42,6 +42,7 @@ INSTALLED_APPS = [
     'apps.common',
     'apps.file',
     'apps.system',
+    'apps.rag',
 ]
 
 MIDDLEWARE = [

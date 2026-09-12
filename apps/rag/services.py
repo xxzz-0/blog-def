@@ -37,6 +37,11 @@ RAG_SPARSE_LIMIT = int(os.getenv('RAG_SPARSE_LIMIT', '20'))
 # 是否启用 Rerank（宿主机 BGE-Reranker 服务不可用时关闭，降级为直接用混合检索结果）
 RERANK_ENABLED = os.getenv('RERANK_ENABLED', 'true').lower() == 'true'
 
+# 会话历史裁剪（阶段3：滑动窗口，先简单版；摘要版预留 RAG_SUMMARY_ENABLED）
+RAG_HISTORY_MAX_ROUNDS = int(os.getenv('RAG_HISTORY_MAX_ROUNDS', '6'))
+RAG_HISTORY_MAX_TOKENS = int(os.getenv('RAG_HISTORY_MAX_TOKENS', '2000'))
+RAG_SUMMARY_ENABLED = os.getenv('RAG_SUMMARY_ENABLED', 'false').lower() == 'true'
+
 # 宿主机 Qdrant REST API
 QDRANT_HOST = os.getenv('QDRANT_HOST', '127.0.0.1')
 QDRANT_PORT = int(os.getenv('QDRANT_PORT', '6333'))
@@ -59,10 +64,81 @@ SYSTEM_PROMPT = """你是一名专业的技术问答助手。请严格基于【�
 
 要求：
 1. 回答必须简洁、准确，与用户问题直接相关；
-2. 如检索资料中没有相关内容，请明确说明"根据现有资料无法回答此问题"，再用通用知识简要补充；
-3. 在引用资料的位置使用形如 [1] [2] 的角标，标注引用编号；
-4. 如资料中有代码示例，按需引用并保留原始格式（使用 ```代码块```）；
-5. 不要编造资料中不存在的事实。"""
+2. 对话历史仅供理解上下文（如代词指代、追问衔接），事实性回答必须以【检索资料】为准，不要把历史对话当成知识来源；
+3. 如检索资料中没有相关内容，请明确说明"根据现有资料无法回答此问题"，再用通用知识简要补充；
+4. 在引用资料的位置使用形如 [1] [2] 的角标，标注引用编号；
+5. 如资料中有代码示例，按需引用并保留原始格式（使用 ```代码块```）；
+6. 不要编造资料中不存在的事实。"""
+
+
+def estimate_tokens(text: str) -> int:
+    """粗估 qwen2 tokenizer 的 token 数（零依赖，Django 容器不装 ML 库）
+
+    估算规则：中日韩字符 ≈ 1 token/字，其他字符 ≈ 1 token/4 字符。
+    对 qwen2 的中文场景误差约 ±15%，用于历史裁剪预算足够。
+    """
+    if not text:
+        return 0
+    cjk = sum(
+        1
+        for ch in text
+        if '\u4e00' <= ch <= '\u9fff'      # CJK 统一表意文字
+        or '\u3000' <= ch <= '\u303f'      # CJK 标点
+        or '\uff00' <= ch <= '\uffef'      # 全角符号
+    )
+    other = len(text) - cjk
+    return cjk + (other + 3) // 4
+
+
+def trim_history(
+    history: Optional[List[Dict]],
+    max_rounds: Optional[int] = None,
+    max_tokens: Optional[int] = None,
+) -> List[Dict]:
+    """滑动窗口裁剪历史对话（从最新往回保留整条消息）
+
+    规则：
+    1. 最多保留最近 max_rounds 轮（1 轮 = 1条 user + 1条 assistant）
+    2. 历史总 token 超过 max_tokens 时，丢弃最早的整条消息（不截半条，保持语义完整）
+    3. 至少保留 1 条，避免单条超长消息导致空历史
+    阶段3.5 摘要版预留：溢出部分可调 Ollama 做摘要替换（RAG_SUMMARY_ENABLED）。
+    """
+    max_rounds = max_rounds or RAG_HISTORY_MAX_ROUNDS
+    max_tokens = max_tokens or RAG_HISTORY_MAX_TOKENS
+
+    valid = [
+        m for m in (history or [])
+        if m.get('role') in ('user', 'assistant') and m.get('content')
+    ]
+    # 轮数上限（按消息条数 = 轮数 × 2）
+    valid = valid[-(max_rounds * 2):]
+
+    kept: List[Dict] = []
+    total = 0
+    for msg in reversed(valid):
+        cost = estimate_tokens(msg['content'])
+        if kept and total + cost > max_tokens:
+            break
+        kept.append(msg)
+        total += cost
+    kept.reverse()
+
+    if len(kept) < len(history or []):
+        logger.info(f"[RAG] 历史裁剪: {len(history)} -> {len(kept)} 条（约 {total} tokens）")
+    return kept
+
+
+def build_messages(user_prompt: str, history: Optional[List[Dict]] = None) -> List[Dict]:
+    """组装 Ollama chat 消息序列：system → 裁剪后的历史对话 → 当前 user prompt
+
+    结构上天然区分"历史对话"（messages 中间段）与"当前检索知识"
+    （user_prompt 内的【检索资料】区），配合 SYSTEM_PROMPT 的第 2 条约束防混淆。
+    """
+    messages = [{'role': 'system', 'content': SYSTEM_PROMPT}]
+    for msg in trim_history(history):
+        messages.append({'role': msg['role'], 'content': msg['content']})
+    messages.append({'role': 'user', 'content': user_prompt})
+    return messages
 
 
 def embed_query(query: str) -> Dict[str, Any]:
@@ -222,15 +298,7 @@ def build_prompt(question: str, contexts: List[Dict[str, Any]]) -> str:
 
 def call_ollama(user_prompt: str, history: Optional[List[Dict]] = None) -> str:
     """HTTP 调用宿主机 Ollama 生成答案（非流式）"""
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
-    if history:
-        # 历史对话（限制最近 6 轮，避免上下文过长）
-        for msg in history[-6:]:
-            role = msg.get("role")
-            content = msg.get("content")
-            if role in ("user", "assistant") and content:
-                messages.append({"role": role, "content": content})
-    messages.append({"role": "user", "content": user_prompt})
+    messages = build_messages(user_prompt, history)
 
     payload = {
         "model": OLLAMA_MODEL,
@@ -310,14 +378,7 @@ def ask(
 
 def call_ollama_stream(user_prompt: str, history: Optional[List[Dict]] = None):
     """流式调用 Ollama，逐个 yield token 字符串"""
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
-    if history:
-        for msg in history[-6:]:
-            role = msg.get("role")
-            content = msg.get("content")
-            if role in ("user", "assistant") and content:
-                messages.append({"role": role, "content": content})
-    messages.append({"role": "user", "content": user_prompt})
+    messages = build_messages(user_prompt, history)
 
     payload = {
         "model": OLLAMA_MODEL,
