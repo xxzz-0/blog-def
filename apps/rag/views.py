@@ -114,7 +114,10 @@ class RagViewSet(viewsets.ViewSet):
             "eval_mode": true,               // 评估模式：非流式、不建会话不落库、豁免限流
             "collection_name": "exp_hybrid", // 可选，指定 Qdrant 集合（A 组用 fullstack_corpus）
             "retrieval_mode": "hybrid",      // 可选，hybrid(默认) / dense（A 组纯稠密）
-            "rerank_enabled": false          // 可选，显式覆盖 .env 的 RERANK_ENABLED
+            "rerank_enabled": false,         // 可选，显式覆盖 .env 的 RERANK_ENABLED
+            "top_k": 10,                     // 可选，检索召回候选数（覆盖 .env RAG_RETRIEVAL_TOP_K）
+            "final_top_k": 3,                // 可选，送入 LLM 的最终片段数（覆盖 .env RAG_FINAL_TOP_K）
+            "rerank_threshold": 0.3          // 可选，Rerank 分数阈值，低于丢弃（0=不过滤）
         }
     """
     permission_classes = [permissions.IsAuthenticated]
@@ -134,7 +137,8 @@ class RagViewSet(viewsets.ViewSet):
     def _parse_eval_params(self, request):
         """解析评估实验参数（前端不传则全部回退线上默认行为）
 
-        返回 (collection_name, retrieval_mode, rerank_enabled, eval_mode)
+        返回 (collection_name, retrieval_mode, rerank_enabled,
+              top_k, final_top_k, rerank_threshold, eval_mode)
         """
         data = request.data
 
@@ -155,8 +159,25 @@ class RagViewSet(viewsets.ViewSet):
         else:
             rerank_enabled = str(rerank_raw).strip().lower() == 'true'
 
+        # TopK 调优：按请求覆盖 .env 的 RAG_RETRIEVAL_TOP_K / RAG_FINAL_TOP_K
+        def _pos_int(v):
+            try:
+                n = int(v)
+                return n if n > 0 else None
+            except (TypeError, ValueError):
+                return None
+        top_k = _pos_int(data.get('top_k'))
+        final_top_k = _pos_int(data.get('final_top_k'))
+
+        # Rerank 阈值调优：低于该分数的片段丢弃（0 = 不过滤；非法值回退 .env 默认）
+        try:
+            rerank_threshold = float(data.get('rerank_threshold'))
+        except (TypeError, ValueError):
+            rerank_threshold = None
+
         eval_mode = bool(data.get('eval_mode'))
-        return collection_name, retrieval_mode, rerank_enabled, eval_mode
+        return (collection_name, retrieval_mode, rerank_enabled,
+                top_k, final_top_k, rerank_threshold, eval_mode)
 
     def _parse_mode_and_editor(self, request):
         """解析建议模式参数
@@ -217,7 +238,8 @@ class RagViewSet(viewsets.ViewSet):
             )
 
         category_id = self._parse_category(request)
-        collection_name, retrieval_mode, rerank_enabled, _ = self._parse_eval_params(request)
+        (collection_name, retrieval_mode, rerank_enabled,
+         top_k, final_top_k, rerank_threshold, _) = self._parse_eval_params(request)
         mode, editor_content = self._parse_mode_and_editor(request)
 
         session, history, err = self._resolve_session(request, question)
@@ -234,6 +256,9 @@ class RagViewSet(viewsets.ViewSet):
                 rerank_enabled=rerank_enabled,
                 editor_content=editor_content,
                 mode=mode,
+                top_k=top_k,
+                final_top_k=final_top_k,
+                rerank_threshold=rerank_threshold,
             )
             # 答案落库
             if result.get("answer"):
@@ -270,7 +295,8 @@ class RagViewSet(viewsets.ViewSet):
             )
 
         category_id = self._parse_category(request)
-        collection_name, retrieval_mode, rerank_enabled, eval_mode = self._parse_eval_params(request)
+        (collection_name, retrieval_mode, rerank_enabled,
+         top_k, final_top_k, rerank_threshold, eval_mode) = self._parse_eval_params(request)
         mode, editor_content = self._parse_mode_and_editor(request)
 
         # ---------- 评估模式（RAGAS 批量评估）----------
@@ -285,12 +311,18 @@ class RagViewSet(viewsets.ViewSet):
                 collection_name=collection_name,
                 retrieval_mode=retrieval_mode,
                 rerank_enabled=rerank_enabled,
+                top_k=top_k,
+                final_top_k=final_top_k,
+                rerank_threshold=rerank_threshold,
             )
             result["retrieved_contexts"] = result.get("sources", [])
             result["eval_config"] = {
                 "collection_name": collection_name or services.RAG_COLLECTION_NAME,
                 "retrieval_mode": retrieval_mode,
                 "rerank_enabled": services.RERANK_ENABLED if rerank_enabled is None else rerank_enabled,
+                "top_k": top_k or services.RAG_RETRIEVAL_TOP_K,
+                "final_top_k": final_top_k or services.RAG_FINAL_TOP_K,
+                "rerank_threshold": services.RAG_RERANK_THRESHOLD if rerank_threshold is None else rerank_threshold,
             }
             result["eval_time_ms"] = int((time.time() - t0) * 1000)
             return Response({"code": 200, "msg": "success", "data": result})
@@ -316,6 +348,9 @@ class RagViewSet(viewsets.ViewSet):
                     rerank_enabled=rerank_enabled,
                     editor_content=editor_content,
                     mode=mode,
+                    top_k=top_k,
+                    final_top_k=final_top_k,
+                    rerank_threshold=rerank_threshold,
                 ):
                     if event.get("type") == "token":
                         answer_parts.append(event.get("data") or "")

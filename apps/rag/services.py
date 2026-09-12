@@ -34,6 +34,8 @@ RAG_COLLECTION_NAME = os.getenv('RAG_COLLECTION_NAME', 'exp_hybrid')
 RAG_RETRIEVAL_TOP_K = int(os.getenv('RAG_RETRIEVAL_TOP_K', '10'))
 # Rerank 重排后送入 LLM 的最终片段数
 RAG_FINAL_TOP_K = int(os.getenv('RAG_FINAL_TOP_K', '3'))
+# Rerank 分数阈值：低于该分数的片段丢弃（0 = 不过滤，默认线上一致）
+RAG_RERANK_THRESHOLD = float(os.getenv('RAG_RERANK_THRESHOLD', '0'))
 RAG_DENSE_LIMIT = int(os.getenv('RAG_DENSE_LIMIT', '20'))
 RAG_SPARSE_LIMIT = int(os.getenv('RAG_SPARSE_LIMIT', '20'))
 # 是否启用 Rerank（宿主机 BGE-Reranker 服务不可用时关闭，降级为直接用混合检索结果）
@@ -298,19 +300,29 @@ def hybrid_search(
     return results
 
 
-def rerank(query: str, contexts: List[Dict[str, Any]], top_k: int = RAG_FINAL_TOP_K) -> List[Dict[str, Any]]:
+def rerank(
+    query: str,
+    contexts: List[Dict[str, Any]],
+    top_k: int = RAG_FINAL_TOP_K,
+    threshold: Optional[float] = None,
+) -> List[Dict[str, Any]]:
     """调用宿主机 BGE-Reranker 对混合检索结果重排，返回分数最高的 top_k 个
 
     服务端接口：POST {EMBEDDING_HOST}/rerank
     请求体：{"query": "问题", "documents": ["片段1", "片段2", ...]}
     响应体：{"code": 200, "data": [{"index": 0, "score": 0.92}, ...]}（按分数降序）
+
+    threshold：rerank 分数阈值，低于该分数的片段丢弃
+    （None 用 .env 的 RAG_RERANK_THRESHOLD，0 = 不过滤）。
+    用于 Rerank 阈值调优实验：过滤"看似向量接近、实际不相关"的片段。
     """
     if not contexts:
         return contexts
+    threshold = RAG_RERANK_THRESHOLD if threshold is None else threshold
     documents = [ctx.get("text", "") for ctx in contexts]
     payload = {"query": query, "documents": documents}
     url = f"{EMBEDDING_HOST}/rerank"
-    logger.info(f"[RAG] 调用 Rerank 服务: {url}, 候选数={len(contexts)}")
+    logger.info(f"[RAG] 调用 Rerank 服务: {url}, 候选数={len(contexts)}, top_k={top_k}, threshold={threshold}")
     resp = requests.post(url, json=payload, timeout=EMBEDDING_TIMEOUT)
     resp.raise_for_status()
     data = resp.json()
@@ -318,9 +330,13 @@ def rerank(query: str, contexts: List[Dict[str, Any]], top_k: int = RAG_FINAL_TO
         raise RuntimeError(f"Rerank 服务返回异常: {data.get('msg')}")
 
     ranked = data["data"]
-    # 按分数降序取 top_k，重建 context 列表（带上 rerank 分数）
+    # 按分数降序取 top_k，低于阈值的丢弃；重建 context 列表（带上 rerank 分数）
     results = []
-    for item in ranked[:top_k]:
+    for item in ranked:
+        if len(results) >= top_k:
+            break
+        if threshold and float(item.get("score", 0)) < threshold:
+            continue
         idx = item["index"]
         if 0 <= idx < len(contexts):
             ctx = dict(contexts[idx])
@@ -398,6 +414,9 @@ def retrieve_and_rerank(
     collection_name: Optional[str] = None,
     retrieval_mode: str = 'hybrid',
     rerank_enabled: Optional[bool] = None,
+    top_k: Optional[int] = None,
+    final_top_k: Optional[int] = None,
+    rerank_threshold: Optional[float] = None,
 ) -> List[Dict[str, Any]]:
     """检索 + 重排，返回最终送入 LLM 的 context 列表
 
@@ -405,13 +424,18 @@ def retrieve_and_rerank(
     - collection_name：指定 Qdrant 集合
     - retrieval_mode：'hybrid'（默认）/ 'dense'（纯稠密）
     - rerank_enabled：None 用 .env 的 RERANK_ENABLED；评估时显式传 True/False 覆盖
+    - top_k：检索召回候选数，None 用 .env 的 RAG_RETRIEVAL_TOP_K（TopK 调优实验）
+    - final_top_k：Rerank 后送入 LLM 的片段数，None 用 .env 的 RAG_FINAL_TOP_K
+    - rerank_threshold：Rerank 分数阈值，低于丢弃；None 用 .env 的 RAG_RERANK_THRESHOLD（0=不过滤）
     """
     rerank_on = RERANK_ENABLED if rerank_enabled is None else bool(rerank_enabled)
+    top_k = top_k or RAG_RETRIEVAL_TOP_K
+    final_k = final_top_k or RAG_FINAL_TOP_K
 
     # 1. 检索召回候选
     candidates = hybrid_search(
         question,
-        top_k=RAG_RETRIEVAL_TOP_K,
+        top_k=top_k,
         category_id=category_id,
         collection_name=collection_name,
         retrieval_mode=retrieval_mode,
@@ -422,12 +446,12 @@ def retrieve_and_rerank(
     # 2. Rerank 重排（可选，宿主机服务不可用时降级）
     if rerank_on:
         try:
-            return rerank(question, candidates, top_k=RAG_FINAL_TOP_K)
+            return rerank(question, candidates, top_k=final_k, threshold=rerank_threshold)
         except Exception as e:
             logger.warning(f"[RAG] Rerank 失败，降级使用检索结果: {e}")
-            return candidates[:RAG_FINAL_TOP_K]
+            return candidates[:final_k]
     else:
-        return candidates[:RAG_FINAL_TOP_K]
+        return candidates[:final_k]
 
 
 def ask(
@@ -439,6 +463,9 @@ def ask(
     rerank_enabled: Optional[bool] = None,
     editor_content: Optional[str] = None,
     mode: str = 'answer',
+    top_k: Optional[int] = None,
+    final_top_k: Optional[int] = None,
+    rerank_threshold: Optional[float] = None,
 ) -> Dict[str, Any]:
     """RAG 问答主入口（非流式）：Embedding → Qdrant 检索 → Rerank → Ollama 生成
 
@@ -455,6 +482,9 @@ def ask(
             collection_name=collection_name,
             retrieval_mode=retrieval_mode,
             rerank_enabled=rerank_enabled,
+            top_k=top_k,
+            final_top_k=final_top_k,
+            rerank_threshold=rerank_threshold,
         )
     except Exception as e:
         logger.error(f"[RAG] 检索失败: {e}", exc_info=True)
@@ -531,6 +561,9 @@ def ask_stream(
     rerank_enabled: Optional[bool] = None,
     editor_content: Optional[str] = None,
     mode: str = 'answer',
+    top_k: Optional[int] = None,
+    final_top_k: Optional[int] = None,
+    rerank_threshold: Optional[float] = None,
 ):
     """RAG 问答流式生成器，yield 事件字典：
       - {"type": "sources", "data": [...]}   检索来源（检索+重排完成后发送一次）
@@ -554,6 +587,9 @@ def ask_stream(
             collection_name=collection_name,
             retrieval_mode=retrieval_mode,
             rerank_enabled=rerank_enabled,
+            top_k=top_k,
+            final_top_k=final_top_k,
+            rerank_threshold=rerank_threshold,
         )
     except Exception as e:
         logger.error(f"[RAG] 检索失败: {e}", exc_info=True)
