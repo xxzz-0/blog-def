@@ -51,3 +51,10 @@ urlpatterns += [
         'document_root': settings.MEDIA_ROOT,
     }),
 ]
+
+# 手动添加 static 路由（同 media，不依赖 DEBUG；gunicorn 下 /static/ 不由 Django 自动服务）
+urlpatterns += [
+    re_path(r'^static/(?P<path>.*)$', serve, {
+        'document_root': settings.STATIC_ROOT,
+    }),
+]
