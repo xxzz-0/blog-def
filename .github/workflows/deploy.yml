@@ -10,15 +10,15 @@ on:
 
 jobs:
   deploy:
-    runs-on: [self-hosted, 132]
+    runs-on: self-hosted
     steps:
       - name: Pull latest code
-        working-directory: /root/blog_vue/blog   # 按你 132 上的实际项目路径修改
+        working-directory: /opt/blog_vue
         run: |
           git pull
 
       - name: Rebuild and restart stack
-        working-directory: /root/blog_vue/blog
+        working-directory: /opt/blog_vue
         run: |
           docker compose up -d --build
 
