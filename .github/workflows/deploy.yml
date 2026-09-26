@@ -1,0 +1,33 @@
+# 后端自动化部署（self-hosted runner 装在 132 上）
+# GitHub 托管 runner 在公网，访问不了内网 192.168.142.x，所以必须用 self-hosted
+# 触发：push 到 cc-dev 分支 → 132 拉代码 → 重建容器 → 健康检查
+
+name: Deploy Backend
+
+on:
+  push:
+    branches: [cc-dev]
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, 132]
+    steps:
+      - name: Pull latest code
+        working-directory: /root/blog_vue/blog   # 按你 132 上的实际项目路径修改
+        run: |
+          git pull
+
+      - name: Rebuild and restart stack
+        working-directory: /root/blog_vue/blog
+        run: |
+          docker compose up -d --build
+
+      - name: Health check (wait for gunicorn)
+        run: |
+          sleep 10
+          code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 http://127.0.0.1:8080/api/check-login/)
+          echo "check-login HTTP status: $code"
+          if [ "$code" = "000" ]; then
+            echo "::error::Backend not responding via internal nginx"
+            exit 1
+          fi
