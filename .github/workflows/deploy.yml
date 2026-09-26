@@ -15,7 +15,14 @@ jobs:
       - name: Pull latest code
         working-directory: /opt/blog_vue
         run: |
-          git pull
+          # 国内虚拟机访问 GitHub 抖动，最多重试 5 次
+          ok=0
+          for i in 1 2 3 4 5; do
+            if git pull; then ok=1; break; fi
+            echo "git pull failed, retry $i/5 in 5s..."
+            sleep 5
+          done
+          [ "$ok" = "1" ] || { echo "::error::git pull failed after 5 attempts"; exit 1; }
 
       - name: Rebuild and restart stack
         working-directory: /opt/blog_vue
