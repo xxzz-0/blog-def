@@ -97,8 +97,9 @@ services:
       - media_volume:/app/media
     env_file:
       - .env
-    # 启动前自动执行数据库迁移（单实例部署适用），再起 gunicorn
-    command: sh -c "python manage.py migrate --noinput && python manage.py collectstatic --noinput && gunicorn --bind 0.0.0.0:8000 blog_project.wsgi:application --workers 3 --threads 4 --timeout 120"
+    # 启动前自动执行数据库迁移（--fake-initial：rag 等表历史上手动建过，
+    # 初始迁移发现表已存在时只登记不执行 CREATE，避免 1050 报错卡死启动）
+    command: sh -c "python manage.py migrate --noinput --fake-initial && python manage.py collectstatic --noinput && gunicorn --bind 0.0.0.0:8000 blog_project.wsgi:application --workers 3 --threads 4 --timeout 120"
     depends_on:
       mysql:
         condition: service_healthy

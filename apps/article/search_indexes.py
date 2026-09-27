@@ -6,7 +6,9 @@ class ArticleIndex(indexes.SearchIndex, indexes.Indexable):
     text = indexes.CharField(document=True, use_template=False)
     title = indexes.CharField(model_attr='title')
     content = indexes.CharField(model_attr='content')
-    tags = indexes.CharField(model_attr='tags')
+    # null=True：文章 tags 允许为空，索引字段不设 null 会在建索引时抛
+    # "returned None, but doesn't allow a default or null value"，导致发文失败
+    tags = indexes.CharField(model_attr='tags', null=True)
     created_at = indexes.DateTimeField(model_attr='created_at')
     view_count = indexes.IntegerField(model_attr='view_count')
     
