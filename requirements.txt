@@ -50,3 +50,7 @@ alibabacloud-dysmsapi20170525==2.0.24
 
 # Gunicorn (生产环境)
 gunicorn==23.0.0
+
+# 测试（CI 门禁：测试不过不部署）
+pytest==8.3.3
+pytest-django==4.9.0

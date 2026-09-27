@@ -24,6 +24,17 @@ jobs:
           done
           [ "$ok" = "1" ] || { echo "::error::git pull failed after 5 attempts"; exit 1; }
 
+      # 先构建镜像（新依赖装进去），测试用的就是即将上线的镜像和代码
+      - name: Build image
+        working-directory: /opt/blog_vue
+        run: docker compose build backend
+
+      # 测试门禁：测试库/缓存全部内存化（sqlite + locmem），不碰 MySQL/Redis，
+      # 任何用例失败 pytest 退出码非 0，流水线中断，不会走到部署
+      - name: Run tests (pytest gate)
+        working-directory: /opt/blog_vue
+        run: docker compose run --rm --no-deps -T backend python -m pytest -v
+
       - name: Rebuild and restart stack
         working-directory: /opt/blog_vue
         run: |
