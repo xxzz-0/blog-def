@@ -238,8 +238,11 @@ def hybrid_search(
 
     if retrieval_mode == 'dense':
         # 纯稠密检索（评估 A 组）：单路 dense 向量，不走 RRF 融合
+        # exp_hybrid_* 为命名向量集合（dense/sparse 双字段），
+        # 必须用 using 指定向量字段，否则 Qdrant 无法判断用哪个向量 → 400
         body = {
             "query": vectors["dense"],
+            "using": "dense",
             "limit": top_k,
             "with_payload": True,
         }
