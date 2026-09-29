@@ -182,6 +182,32 @@ def build_messages(
     return messages
 
 
+def generate_hypothetical_answer(question: str) -> str:
+    """HyDE：调用 Ollama 生成假想答案，用于替代原始问题做 dense 检索
+
+    假想答案的文本形态（陈述句）比问题（疑问句）更接近语料库中的文档风格，
+    dense 向量相似度更高，从而提升语义召回率。
+    """
+    prompt = f"请用简短的几句话回答以下技术问题，不需要非常精确：\n\n{question}"
+    payload = {
+        "model": OLLAMA_MODEL,
+        "messages": [{"role": "user", "content": prompt}],
+        "stream": False,
+        "options": {
+            "temperature": 0.3,
+            "num_predict": 256,
+        },
+    }
+    url = f"{OLLAMA_HOST}/api/chat"
+    logger.info(f"[RAG] HyDE 生成假想答案: {question[:80]}")
+    resp = requests.post(url, json=payload, timeout=OLLAMA_TIMEOUT)
+    resp.raise_for_status()
+    data = resp.json()
+    hyp = data.get("message", {}).get("content", "").strip()
+    logger.info(f"[RAG] HyDE 假想答案生成完成: {hyp[:100]}")
+    return hyp
+
+
 def embed_query(query: str) -> Dict[str, Any]:
     """HTTP 调用宿主机 BGE-M3 Embedding 服务，返回 dense 与 sparse 向量
 
@@ -212,6 +238,7 @@ def hybrid_search(
     category_id: Optional[int] = None,
     collection_name: Optional[str] = None,
     retrieval_mode: str = 'hybrid',
+    hyde_enabled: bool = False,
 ) -> List[Dict[str, Any]]:
     """Qdrant 检索，走 REST API
 
@@ -225,7 +252,18 @@ def hybrid_search(
     """
     top_k = top_k or RAG_RETRIEVAL_TOP_K
     coll = collection_name or RAG_COLLECTION_NAME
-    vectors = embed_query(query)
+
+    # HyDE：生成假想答案，用假想答案的 dense 向量 + 原始问题的 sparse 向量
+    if hyde_enabled:
+        hyp_answer = generate_hypothetical_answer(query)
+        dense_vectors = embed_query(hyp_answer)   # 假想答案 → dense
+        sparse_vectors = embed_query(query)        # 原始问题 → sparse
+        vectors = {
+            "dense": dense_vectors["dense"],
+            "sparse": sparse_vectors["sparse"],
+        }
+    else:
+        vectors = embed_query(query)
 
     # 分类过滤（pre-fusion，更高效）
     query_filter = None
@@ -420,6 +458,7 @@ def retrieve_and_rerank(
     top_k: Optional[int] = None,
     final_top_k: Optional[int] = None,
     rerank_threshold: Optional[float] = None,
+    hyde_enabled: bool = False,
 ) -> List[Dict[str, Any]]:
     """检索 + 重排，返回最终送入 LLM 的 context 列表
 
@@ -442,6 +481,7 @@ def retrieve_and_rerank(
         category_id=category_id,
         collection_name=collection_name,
         retrieval_mode=retrieval_mode,
+        hyde_enabled=hyde_enabled,
     )
     if not candidates:
         return []
@@ -469,6 +509,7 @@ def ask(
     top_k: Optional[int] = None,
     final_top_k: Optional[int] = None,
     rerank_threshold: Optional[float] = None,
+    hyde_enabled: bool = False,
 ) -> Dict[str, Any]:
     """RAG 问答主入口（非流式）：Embedding → Qdrant 检索 → Rerank → Ollama 生成
 
@@ -488,6 +529,7 @@ def ask(
             top_k=top_k,
             final_top_k=final_top_k,
             rerank_threshold=rerank_threshold,
+            hyde_enabled=hyde_enabled,
         )
     except Exception as e:
         logger.error(f"[RAG] 检索失败: {e}", exc_info=True)
