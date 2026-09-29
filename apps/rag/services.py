@@ -66,6 +66,10 @@ OLLAMA_TIMEOUT = int(os.getenv('OLLAMA_TIMEOUT', '120'))
 OLLAMA_TEMPERATURE = float(os.getenv('OLLAMA_TEMPERATURE', '0.3'))
 OLLAMA_MAX_TOKENS = int(os.getenv('OLLAMA_MAX_TOKENS', '2048'))
 
+# FLARE 自适应迭代检索
+FLARE_CONFIDENCE_THRESHOLD = float(os.getenv('FLARE_CONFIDENCE_THRESHOLD', '-1.0'))
+FLARE_MAX_RETRIEVALS = int(os.getenv('FLARE_MAX_RETRIEVALS', '2'))
+
 # 系统提示词：约束 LLM 基于检索资料回答
 SYSTEM_PROMPT = """你是一名专业的技术问答助手。请严格基于【检索资料】回答用户问题。
 
@@ -449,6 +453,64 @@ def call_ollama(
     return data.get("message", {}).get("content", "").strip()
 
 
+def call_ollama_with_logprobs(
+    user_prompt: str,
+    system_prompt: Optional[str] = None,
+) -> tuple:
+    """使用 /api/generate 调用 Ollama，带 logprobs，返回 (answer, avg_logprob)
+
+    FLARE 专用：通过 /api/generate 的 stream + logprobs 获取每个 token 的对数概率，
+    计算整体平均置信度，用于判断是否触发二次检索。
+    """
+    payload = {
+        "model": OLLAMA_MODEL,
+        "prompt": user_prompt,
+        "system": system_prompt or "",
+        "stream": True,
+        "logprobs": True,
+        "options": {
+            "temperature": OLLAMA_TEMPERATURE,
+            "num_predict": OLLAMA_MAX_TOKENS,
+        },
+    }
+    url = f"{OLLAMA_HOST}/api/generate"
+    logger.info(f"[FLARE] 调用 Ollama /api/generate (logprobs=True): model={OLLAMA_MODEL}")
+
+    answer_parts = []
+    logprobs_list = []
+
+    try:
+        with requests.post(url, json=payload, stream=True, timeout=(OLLAMA_TIMEOUT, 600)) as resp:
+            resp.raise_for_status()
+            for line in resp.iter_lines(decode_unicode=True):
+                if not line:
+                    continue
+                try:
+                    chunk = json.loads(line)
+                except ValueError:
+                    continue
+                if chunk.get("done"):
+                    break
+                token = chunk.get("response", "")
+                if token:
+                    answer_parts.append(token)
+                lp_data = chunk.get("logprobs")
+                if lp_data and isinstance(lp_data, list):
+                    for lp in lp_data:
+                        if isinstance(lp, dict) and "logprob" in lp:
+                            logprobs_list.append(float(lp["logprob"]))
+    except Exception as e:
+        logger.warning(f"[FLARE] /api/generate 调用失败: {e}，降级为普通调用")
+        answer = call_ollama(user_prompt, system_prompt=system_prompt)
+        return answer, 0.0
+
+    answer = "".join(answer_parts).strip()
+    avg_logprob = sum(logprobs_list) / len(logprobs_list) if logprobs_list else 0.0
+    logger.info(f"[FLARE] 生成完成: {len(answer)}字符, avg_logprob={avg_logprob:.4f}, "
+                f"threshold={FLARE_CONFIDENCE_THRESHOLD}, 触发再检索={avg_logprob < FLARE_CONFIDENCE_THRESHOLD}")
+    return answer, avg_logprob
+
+
 def retrieve_and_rerank(
     question: str,
     category_id: Optional[int] = None,
@@ -510,10 +572,13 @@ def ask(
     final_top_k: Optional[int] = None,
     rerank_threshold: Optional[float] = None,
     hyde_enabled: bool = False,
+    flare_enabled: bool = False,
 ) -> Dict[str, Any]:
     """RAG 问答主入口（非流式）：Embedding → Qdrant 检索 → Rerank → Ollama 生成
 
     mode='suggest'（建议模式）：结合 editor_content（编辑器富文本 HTML）给写作建议。
+    flare_enabled=True：启用 FLARE 自适应迭代检索，生成时监控 token 置信度，
+                        低置信度时触发二次检索并重新生成。
     """
     if not question or not question.strip():
         return {"answer": "请输入问题", "sources": [], "query_time_ms": 0}
@@ -539,20 +604,71 @@ def ask(
             "query_time_ms": int((time.time() - t0) * 1000),
         }
 
-    prompt = build_prompt(question, contexts, editor_content=editor_content, mode=mode)
-    try:
-        answer = call_ollama(
-            prompt,
-            history=history,
-            system_prompt=SUGGEST_SYSTEM_PROMPT if mode == 'suggest' else None,
-        )
-    except Exception as e:
-        logger.error(f"[RAG] LLM 生成失败: {e}", exc_info=True)
-        return {
-            "answer": f"LLM 调用失败：{str(e)}",
-            "sources": contexts,
-            "query_time_ms": int((time.time() - t0) * 1000),
-        }
+    sys_prompt = SUGGEST_SYSTEM_PROMPT if mode == 'suggest' else None
+
+    if flare_enabled:
+        # ===== FLARE: 自适应迭代检索 =====
+        prompt = build_prompt(question, contexts, editor_content=editor_content, mode=mode)
+        try:
+            answer, avg_logprob = call_ollama_with_logprobs(prompt, system_prompt=sys_prompt)
+        except Exception as e:
+            logger.error(f"[FLARE] LLM 生成失败: {e}", exc_info=True)
+            return {
+                "answer": f"LLM 调用失败：{str(e)}",
+                "sources": contexts,
+                "query_time_ms": int((time.time() - t0) * 1000),
+            }
+
+        # 置信度低 → 二次检索 → 重新生成
+        if avg_logprob < FLARE_CONFIDENCE_THRESHOLD:
+            logger.info(f"[FLARE] 置信度 {avg_logprob:.4f} < {FLARE_CONFIDENCE_THRESHOLD}，触发二次检索")
+            flare_query = f"{question} {answer[:200]}"
+            try:
+                new_contexts = retrieve_and_rerank(
+                    flare_query,
+                    category_id=category_id,
+                    collection_name=collection_name,
+                    retrieval_mode=retrieval_mode,
+                    rerank_enabled=rerank_enabled,
+                    top_k=top_k,
+                    final_top_k=final_top_k,
+                    rerank_threshold=rerank_threshold,
+                    hyde_enabled=hyde_enabled,
+                )
+                # 合并去重
+                seen = {c.get("text", "") for c in contexts}
+                for c in new_contexts:
+                    if c.get("text", "") not in seen:
+                        contexts.append(c)
+                        seen.add(c.get("text", ""))
+                logger.info(f"[FLARE] 二次检索完成，合并后上下文数: {len(contexts)}")
+            except Exception as e:
+                logger.warning(f"[FLARE] 二次检索失败: {e}，使用原始上下文重新生成")
+
+            # 用增强后的上下文重新生成
+            prompt = build_prompt(question, contexts, editor_content=editor_content, mode=mode)
+            try:
+                answer, _ = call_ollama_with_logprobs(prompt, system_prompt=sys_prompt)
+            except Exception as e:
+                logger.error(f"[FLARE] 二次生成失败: {e}", exc_info=True)
+        else:
+            logger.info(f"[FLARE] 置信度 {avg_logprob:.4f} >= {FLARE_CONFIDENCE_THRESHOLD}，无需二次检索")
+    else:
+        # ===== 普通模式 =====
+        prompt = build_prompt(question, contexts, editor_content=editor_content, mode=mode)
+        try:
+            answer = call_ollama(
+                prompt,
+                history=history,
+                system_prompt=sys_prompt,
+            )
+        except Exception as e:
+            logger.error(f"[RAG] LLM 生成失败: {e}", exc_info=True)
+            return {
+                "answer": f"LLM 调用失败：{str(e)}",
+                "sources": contexts,
+                "query_time_ms": int((time.time() - t0) * 1000),
+            }
 
     return {
         "answer": answer,

@@ -177,8 +177,9 @@ class RagViewSet(viewsets.ViewSet):
 
         eval_mode = bool(data.get('eval_mode'))
         hyde_enabled = bool(data.get('hyde_enabled'))
+        flare_enabled = bool(data.get('flare_enabled'))
         return (collection_name, retrieval_mode, rerank_enabled,
-                top_k, final_top_k, rerank_threshold, eval_mode, hyde_enabled)
+                top_k, final_top_k, rerank_threshold, eval_mode, hyde_enabled, flare_enabled)
 
     def _parse_mode_and_editor(self, request):
         """解析建议模式参数
@@ -240,7 +241,7 @@ class RagViewSet(viewsets.ViewSet):
 
         category_id = self._parse_category(request)
         (collection_name, retrieval_mode, rerank_enabled,
-         top_k, final_top_k, rerank_threshold, _, _) = self._parse_eval_params(request)
+         top_k, final_top_k, rerank_threshold, _, _, _) = self._parse_eval_params(request)
         mode, editor_content = self._parse_mode_and_editor(request)
 
         session, history, err = self._resolve_session(request, question)
@@ -297,7 +298,7 @@ class RagViewSet(viewsets.ViewSet):
 
         category_id = self._parse_category(request)
         (collection_name, retrieval_mode, rerank_enabled,
-         top_k, final_top_k, rerank_threshold, eval_mode, hyde_enabled) = self._parse_eval_params(request)
+         top_k, final_top_k, rerank_threshold, eval_mode, hyde_enabled, flare_enabled) = self._parse_eval_params(request)
         mode, editor_content = self._parse_mode_and_editor(request)
 
         # ---------- 评估模式（RAGAS 批量评估）----------
@@ -316,6 +317,7 @@ class RagViewSet(viewsets.ViewSet):
                 final_top_k=final_top_k,
                 rerank_threshold=rerank_threshold,
                 hyde_enabled=hyde_enabled,
+                flare_enabled=flare_enabled,
             )
             result["retrieved_contexts"] = result.get("sources", [])
             result["eval_config"] = {
@@ -326,6 +328,7 @@ class RagViewSet(viewsets.ViewSet):
                 "final_top_k": final_top_k or services.RAG_FINAL_TOP_K,
                 "rerank_threshold": services.RAG_RERANK_THRESHOLD if rerank_threshold is None else rerank_threshold,
                 "hyde_enabled": hyde_enabled,
+                "flare_enabled": flare_enabled,
             }
             result["eval_time_ms"] = int((time.time() - t0) * 1000)
             return Response({"code": 200, "msg": "success", "data": result})
