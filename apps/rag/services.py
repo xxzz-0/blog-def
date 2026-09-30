@@ -573,6 +573,7 @@ def ask(
     rerank_threshold: Optional[float] = None,
     hyde_enabled: bool = False,
     flare_enabled: bool = False,
+    flare_threshold: Optional[float] = None,
 ) -> Dict[str, Any]:
     """RAG 问答主入口（非流式）：Embedding → Qdrant 检索 → Rerank → Ollama 生成
 
@@ -608,6 +609,9 @@ def ask(
 
     if flare_enabled:
         # ===== FLARE: 自适应迭代检索 =====
+        # 请求可显式传阈值（实验标定用），否则回退 .env 的 FLARE_CONFIDENCE_THRESHOLD
+        threshold = FLARE_CONFIDENCE_THRESHOLD if flare_threshold is None else flare_threshold
+        flare_triggered = False
         prompt = build_prompt(question, contexts, editor_content=editor_content, mode=mode)
         try:
             answer, avg_logprob = call_ollama_with_logprobs(prompt, system_prompt=sys_prompt)
@@ -620,8 +624,9 @@ def ask(
             }
 
         # 置信度低 → 二次检索 → 重新生成
-        if avg_logprob < FLARE_CONFIDENCE_THRESHOLD:
-            logger.info(f"[FLARE] 置信度 {avg_logprob:.4f} < {FLARE_CONFIDENCE_THRESHOLD}，触发二次检索")
+        if avg_logprob < threshold:
+            flare_triggered = True
+            logger.info(f"[FLARE] 置信度 {avg_logprob:.4f} < {threshold}，触发二次检索")
             flare_query = f"{question} {answer[:200]}"
             try:
                 new_contexts = retrieve_and_rerank(
@@ -652,9 +657,12 @@ def ask(
             except Exception as e:
                 logger.error(f"[FLARE] 二次生成失败: {e}", exc_info=True)
         else:
-            logger.info(f"[FLARE] 置信度 {avg_logprob:.4f} >= {FLARE_CONFIDENCE_THRESHOLD}，无需二次检索")
+            logger.info(f"[FLARE] 置信度 {avg_logprob:.4f} >= {threshold}，无需二次检索")
     else:
         # ===== 普通模式 =====
+        avg_logprob = None
+        flare_triggered = False
+        threshold = None
         prompt = build_prompt(question, contexts, editor_content=editor_content, mode=mode)
         try:
             answer = call_ollama(
@@ -674,6 +682,10 @@ def ask(
         "answer": answer,
         "sources": contexts,
         "query_time_ms": int((time.time() - t0) * 1000),
+        # FLARE 诊断信息（eval 实验标定阈值用；普通模式为 None/False）
+        "avg_logprob": avg_logprob,
+        "flare_triggered": flare_triggered,
+        "flare_threshold": threshold,
     }
 
 
