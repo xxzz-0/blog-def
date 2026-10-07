@@ -313,6 +313,10 @@ class RagViewSet(viewsets.ViewSet):
         # 但不建会话、不落库、不走流式，一次性返回检索上下文 + 答案
         if eval_mode:
             t0 = time.time()
+            # 实验用：custom_contexts 允许客户端传入自定义上下文列表，跳过检索
+            custom_contexts = request.data.get('custom_contexts')
+            if custom_contexts is not None and not isinstance(custom_contexts, list):
+                custom_contexts = None
             result = services.ask(
                 question=question,
                 history=None,
@@ -326,6 +330,7 @@ class RagViewSet(viewsets.ViewSet):
                 hyde_enabled=hyde_enabled,
                 flare_enabled=flare_enabled,
                 flare_threshold=flare_threshold,
+                custom_contexts=custom_contexts,
             )
             result["retrieved_contexts"] = result.get("sources", [])
             result["eval_config"] = {

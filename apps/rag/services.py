@@ -574,36 +574,45 @@ def ask(
     hyde_enabled: bool = False,
     flare_enabled: bool = False,
     flare_threshold: Optional[float] = None,
+    custom_contexts: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """RAG 问答主入口（非流式）：Embedding → Qdrant 检索 → Rerank → Ollama 生成
 
     mode='suggest'（建议模式）：结合 editor_content（编辑器富文本 HTML）给写作建议。
     flare_enabled=True：启用 FLARE 自适应迭代检索，生成时监控 token 置信度，
                         低置信度时触发二次检索并重新生成。
+    custom_contexts：实验用——传入自定义上下文文本列表，跳过检索直接生成。
+                     用于 Faithfulness-Aware Ranking 的留一法等算法实验。
     """
     if not question or not question.strip():
         return {"answer": "请输入问题", "sources": [], "query_time_ms": 0}
 
     t0 = time.time()
-    try:
-        contexts = retrieve_and_rerank(
-            question,
-            category_id=category_id,
-            collection_name=collection_name,
-            retrieval_mode=retrieval_mode,
-            rerank_enabled=rerank_enabled,
-            top_k=top_k,
-            final_top_k=final_top_k,
-            rerank_threshold=rerank_threshold,
-            hyde_enabled=hyde_enabled,
-        )
-    except Exception as e:
-        logger.error(f"[RAG] 检索失败: {e}", exc_info=True)
-        return {
-            "answer": f"检索失败：{str(e)}",
-            "sources": [],
-            "query_time_ms": int((time.time() - t0) * 1000),
-        }
+    if custom_contexts:
+        # 实验模式：跳过检索，直接用客户端传入的自定义上下文
+        contexts = [{"text": text, "category_name": "", "file_path": ""}
+                    for text in custom_contexts if text and text.strip()]
+        logger.info(f"[RAG] custom_contexts 模式：使用 {len(contexts)} 块自定义上下文")
+    else:
+        try:
+            contexts = retrieve_and_rerank(
+                question,
+                category_id=category_id,
+                collection_name=collection_name,
+                retrieval_mode=retrieval_mode,
+                rerank_enabled=rerank_enabled,
+                top_k=top_k,
+                final_top_k=final_top_k,
+                rerank_threshold=rerank_threshold,
+                hyde_enabled=hyde_enabled,
+            )
+        except Exception as e:
+            logger.error(f"[RAG] 检索失败: {e}", exc_info=True)
+            return {
+                "answer": f"检索失败：{str(e)}",
+                "sources": [],
+                "query_time_ms": int((time.time() - t0) * 1000),
+            }
 
     sys_prompt = SUGGEST_SYSTEM_PROMPT if mode == 'suggest' else None
 
