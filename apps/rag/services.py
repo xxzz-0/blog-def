@@ -81,6 +81,121 @@ SYSTEM_PROMPT = """你是一名专业的技术问答助手。请严格基于【�
 5. 如资料中有代码示例，按需引用并保留原始格式（使用 ```代码块```）；
 6. 不要编造资料中不存在的事实。"""
 
+# ==================== EGRC 证据门控拒答校准 ====================
+# Evidence-Gated Refusal Calibration：DPO 把答/拒边界写入权重后，
+# 部分"证据其实充分"的题仍输出对冲开头（离线实验 Y5：11/100 题）。
+# EGRC 把该边界外置为显式门控：①规则检测对冲开头 → ②LLM 验证器仅基于检索片段
+# 判断证据充分性（answerable/insufficient 二分类）→ ③answerable 才用校准提示词
+# 单次重生成（不挑选），insufficient 保持原答案。验证器与评测裁判分离。
+# 离线评估（n=100）：干预面 6 题 answer_relevancy 0.15→0.92（5胜0负1平），
+# 全组四指标无退化。详见 analysis/experiments_all_results.md §5.10。
+EGRC_ENABLED = os.getenv('EGRC_ENABLED', 'true').lower() == 'true'
+# 首句边界标记（与离线 egrc_smoke.py Step① 同口径）
+EGRC_BOUNDARY_MARKERS = ("无法回答", "资料不足", "无法确认", "资料中没有",
+                         "资料未", "未明确", "无法确定")
+
+# 校准系统提示词：以 SYSTEM_PROMPT 为底，仅把第 3 条"对冲许可"换成"直答指令"
+EGRC_SYSTEM_PROMPT = """你是一名专业的技术问答助手。请严格基于【检索资料】回答用户问题。
+
+要求：
+1. 回答必须简洁、准确，与用户问题直接相关；
+2. 对话历史仅供理解上下文（如代词指代、追问衔接），事实性回答必须以【检索资料】为准，不要把历史对话当成知识来源；
+3. 【检索资料】已经过证据检查，确认包含回答该问题所需的充分证据。请直接回答问题，禁止以"根据现有资料无法回答此问题"、"资料不足"等对冲表述开头；
+4. 在引用资料的位置使用形如 [1] [2] 的角标，标注引用编号；
+5. 如资料中有代码示例，按需引用并保留原始格式（使用 ```代码块```）；
+6. 不要编造资料中不存在的事实。"""
+
+EGRC_VERIFY_SYSTEM = (
+    "你是严格的证据充分性验证器。你只能依据给定的检索片段判断问题能否被直接回答，"
+    "不得使用任何外部知识。回答必须是 JSON。"
+)
+EGRC_VERIFY_PROMPT = """问题：{q}
+
+检索片段：
+{ctx}
+
+背景：某问答系统对上述问题给出的答案开头使用了"资料不足以直接回答"的对冲表述。
+请仅基于以上检索片段判断：该问题是否【无需对冲、可以直接充分回答】？
+- answerable：片段中已包含回答问题所需的核心证据（可综合多处片段）
+- insufficient：片段确实缺少回答该问题的关键证据，对冲是合理的
+
+输出 JSON（不要输出其他内容）：
+{{"verdict": "answerable" 或 "insufficient", "reason": "一句话理由"}}"""
+
+
+def egrc_is_hedged(answer: str) -> bool:
+    """Step① 对冲开头检测：首句命中边界标记且后文有实质内容（≥15 字）。"""
+    ans = (answer or "").strip()
+    j = ans.find("。")
+    s1 = ans[:j + 1] if j >= 0 else ""
+    if not s1 or not any(m in s1 for m in EGRC_BOUNDARY_MARKERS):
+        return False
+    return len(ans[j + 1:].lstrip()) >= 15
+
+
+def egrc_verify(question: str, contexts: List[Dict[str, Any]]) -> Optional[str]:
+    """Step② 证据充分性验证：LLM 仅基于检索片段二分类（temp=0，Ollama 本地）。"""
+    ctx = "\n\n".join(f"[{i + 1}] {c.get('text', '').strip()}"
+                      for i, c in enumerate(contexts))
+    payload = {
+        "model": OLLAMA_MODEL,
+        "messages": [
+            {"role": "system", "content": EGRC_VERIFY_SYSTEM},
+            {"role": "user", "content": EGRC_VERIFY_PROMPT.format(q=question, ctx=ctx)},
+        ],
+        "stream": False,
+        "format": "json",
+        "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 256},
+    }
+    resp = requests.post(f"{OLLAMA_HOST}/api/chat", json=payload,
+                         timeout=OLLAMA_TIMEOUT)
+    resp.raise_for_status()
+    txt = resp.json().get("message", {}).get("content", "")
+    m = re.search(r'"(answerable|insufficient)"', txt)
+    return m.group(1) if m else None
+
+
+def egrc_gate(
+    question: str,
+    contexts: List[Dict[str, Any]],
+    answer: str,
+    history: Optional[List[Dict]] = None,
+) -> tuple:
+    """EGRC 门控主流程。返回 (最终答案, 门控信息 dict)。
+
+    仅在答案对冲开头时触发；验证 answerable → 校准提示词单次重生成；
+    其余情况（未对冲 / insufficient / 验证或重生成失败 / 重生成仍对冲）原样返回。
+    """
+    info = {"triggered": False, "verdict": None, "calibrated": False}
+    if not EGRC_ENABLED or not egrc_is_hedged(answer):
+        return answer, info
+    info["triggered"] = True
+    logger.info("[EGRC] 检测到对冲开头，进入证据验证")
+    try:
+        verdict = egrc_verify(question, contexts)
+    except Exception as e:
+        logger.warning(f"[EGRC] 证据验证失败: {e}，保持原答案")
+        return answer, info
+    info["verdict"] = verdict
+    if verdict != "answerable":
+        logger.info(f"[EGRC] 验证结论={verdict}，保持原答案")
+        return answer, info
+    # Step③ 门控通过 → 校准直答（单次生成，不挑选）
+    prompt = build_prompt(question, contexts)
+    try:
+        new_answer = call_ollama(prompt, history=history,
+                                 system_prompt=EGRC_SYSTEM_PROMPT)
+    except Exception as e:
+        logger.warning(f"[EGRC] 校准重生成失败: {e}，保持原答案")
+        return answer, info
+    if not new_answer or egrc_is_hedged(new_answer):
+        logger.info("[EGRC] 重生成仍对冲或为空，保守回退原答案")
+        return answer, info
+    info["calibrated"] = True
+    logger.info("[EGRC] 门控通过，已校准为直答")
+    return new_answer, info
+
+
 # 建议模式系统提示词：结合编辑器内容给出写作建议，不直接改写全文
 SUGGEST_SYSTEM_PROMPT = """你是一名专业的技术文章写作助手。用户正在编写文章，请结合【当前文章内容】和【检索资料】，针对用户的问题给出修改建议。
 
@@ -687,6 +802,11 @@ def ask(
                 "query_time_ms": int((time.time() - t0) * 1000),
             }
 
+    # ===== EGRC 证据门控拒答校准（仅问答模式；suggest 输出不是答案，不门控）=====
+    egrc_info = None
+    if mode != 'suggest':
+        answer, egrc_info = egrc_gate(question, contexts, answer, history=history)
+
     return {
         "answer": answer,
         "sources": contexts,
@@ -695,6 +815,8 @@ def ask(
         "avg_logprob": avg_logprob,
         "flare_triggered": flare_triggered,
         "flare_threshold": threshold,
+        # EGRC 门控信息：{"triggered", "verdict", "calibrated"}
+        "egrc": egrc_info,
     }
 
 
@@ -783,16 +905,27 @@ def ask_stream(
     yield {"type": "sources", "data": contexts}
 
     prompt = build_prompt(question, contexts, editor_content=editor_content, mode=mode)
-    # 流式生成
+    # 流式生成（同时累积全文，供 EGRC 事后门控检测）
+    full_tokens: List[str] = []
     try:
         for token in call_ollama_stream(
             prompt,
             history=history,
             system_prompt=SUGGEST_SYSTEM_PROMPT if mode == 'suggest' else None,
         ):
+            full_tokens.append(token)
             yield {"type": "token", "data": token}
     except Exception as e:
         logger.error(f"[RAG] LLM 流式生成失败: {e}", exc_info=True)
         yield {"type": "error", "data": f"LLM 调用失败：{str(e)}"}
+
+    # ===== EGRC 事后门控（流式无法撤回已发 token：校准成功时发替换事件）=====
+    if mode != 'suggest':
+        new_answer, egrc_info = egrc_gate(
+            question, contexts, "".join(full_tokens), history=history)
+        if egrc_info["calibrated"]:
+            # 前端收到该事件应以新答案整体替换已渲染内容；不处理则无影响
+            yield {"type": "egrc_replace", "data": new_answer}
+        yield {"type": "egrc", "data": egrc_info}
 
     yield {"type": "done", "data": int((time.time() - t0) * 1000)}
