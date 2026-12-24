@@ -1,6 +1,7 @@
 from rest_framework import viewsets, permissions
 from rest_framework.response import Response
 from rest_framework import status
+from .defaults import DEFAULT_SETTINGS, PUBLIC_SETTING_KEYS
 from .models import Setting
 from .serializers import SettingSerializer, SimpleSettingSerializer, SettingUpdateSerializer
 import logging
@@ -35,23 +36,21 @@ class SettingViewSet(viewsets.ModelViewSet):
             is_admin = request.user.is_staff if request.user.is_authenticated else False
             
             if is_admin:
-                # 管理员返回所有设置
+                # 管理员返回所有设置；数据库为空时用默认值兜底
                 serializer = SettingSerializer(queryset, many=True)
-                settings_dict = {}
+                settings_dict = dict(DEFAULT_SETTINGS)
                 for setting in serializer.data:
                     settings_dict[setting['key']] = setting['value']
             else:
                 # 普通用户只返回非敏感的公开设置
-                # 定义非敏感的设置键列表
-                public_keys = [
-                    'site_name', 'site_subtitle', 'site_description',
-                    'allow_comments', 'allow_registration', 'email_verification_required',
-                    'contact_email', 'contact_phone', 'copyright'
-                ]
-                # 过滤查询集，只包含公开设置
-                public_queryset = queryset.filter(key__in=public_keys)
+                public_defaults = {
+                    key: DEFAULT_SETTINGS[key]
+                    for key in PUBLIC_SETTING_KEYS
+                    if key in DEFAULT_SETTINGS
+                }
+                public_queryset = queryset.filter(key__in=PUBLIC_SETTING_KEYS)
                 serializer = SimpleSettingSerializer(public_queryset, many=True)
-                settings_dict = {}
+                settings_dict = public_defaults
                 for setting in serializer.data:
                     settings_dict[setting['key']] = setting['value']
             
