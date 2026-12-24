@@ -8,21 +8,39 @@ on:
   push:
     branches: [cc-dev]
 
+permissions:
+  contents: read
+
+# 避免两次部署同时操作 /opt/blog_vue 和 git 凭据文件
+concurrency:
+  group: deploy-backend
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: self-hosted
     steps:
       - name: Pull latest code
         working-directory: /opt/blog_vue
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GIT_TERMINAL_PROMPT: "0"
         run: |
-          # 国内虚拟机访问 GitHub 抖动，最多重试 5 次
+          # 不再使用 git pull / credential store：
+          # 直接带 GITHUB_TOKEN 从仓库地址 fetch，避免本机凭据过期和凭据文件被占用。
           ok=0
           for i in 1 2 3 4 5; do
-            if git pull; then ok=1; break; fi
-            echo "git pull failed, retry $i/5 in 5s..."
+            if git -c credential.helper= \
+                 -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)" \
+                 fetch https://github.com/xxzz-0/blog-def.git cc-dev; then
+              ok=1
+              break
+            fi
+            echo "git fetch failed, retry $i/5 in 5s..."
             sleep 5
           done
-          [ "$ok" = "1" ] || { echo "::error::git pull failed after 5 attempts"; exit 1; }
+          [ "$ok" = "1" ] || { echo "::error::git fetch failed after 5 attempts"; exit 1; }
+          git reset --hard FETCH_HEAD
 
       # 先构建镜像（新依赖装进去），测试用的就是即将上线的镜像和代码
       - name: Build image
